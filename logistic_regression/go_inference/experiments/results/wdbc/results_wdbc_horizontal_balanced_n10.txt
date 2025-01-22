@@ -1,0 +1,28 @@
+
+=== Experiment Results ===
+Dataset: wdbc
+Party Count: 10
+Split: horizontal
+Imbalance: balanced
+
+Accuracy:
+  Soft Voting:        98.25% (112/114 correct)
+  Logit Soft Voting:  98.25% (112/114 correct)
+
+Client Times:
+  Key Generation:     305.0875ms
+  Data Encryption:    9.232958ms
+  Data Transfer:      207.426ms
+  Soft Voting Dec:    11.191334ms
+  Logit Soft Dec:     11.626ms
+
+Data Owner Times:
+  Key Generation:     308.00 ± 2.00 ms
+  Model Encryption:   22.00 ± 0.00 ms
+  Model Transfer:     1.403522s
+  Partial Decryption: 2.00 ± 0.00 ms
+
+CSP Times:
+  Soft Voting:        16.501757542s
+  Logit Soft Voting:  11.537252084s
+  Total Decryption:   118.095ms

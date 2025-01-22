@@ -1,0 +1,4 @@
+[submodule "snu-mghe"]
+	path = snu-mghe
+	url = https://github.com/oksuman/snu-mghe.git
+    branch = main

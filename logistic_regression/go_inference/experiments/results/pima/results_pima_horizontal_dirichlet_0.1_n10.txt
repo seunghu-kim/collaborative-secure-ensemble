@@ -1,0 +1,28 @@
+
+=== Experiment Results ===
+Dataset: pima
+Party Count: 10
+Split: horizontal
+Imbalance: dirichlet_0.1
+
+Accuracy:
+  Soft Voting:        72.08% (111/154 correct)
+  Logit Soft Voting:  72.08% (111/154 correct)
+
+Client Times:
+  Key Generation:     231.784625ms
+  Data Encryption:    9.256625ms
+  Data Transfer:      160.516ms
+  Soft Voting Dec:    10.706125ms
+  Logit Soft Dec:     11.113791ms
+
+Data Owner Times:
+  Key Generation:     233.00 ± 2.00 ms
+  Model Encryption:   21.00 ± 0.00 ms
+  Model Transfer:     1.026086s
+  Partial Decryption: 2.00 ± 0.00 ms
+
+CSP Times:
+  Soft Voting:        14.450718792s
+  Logit Soft Voting:  9.525962125s
+  Total Decryption:   118.435ms

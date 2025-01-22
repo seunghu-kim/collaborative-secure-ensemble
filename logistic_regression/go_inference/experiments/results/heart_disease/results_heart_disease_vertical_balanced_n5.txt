@@ -1,0 +1,28 @@
+
+=== Experiment Results ===
+Dataset: heart_disease
+Party Count: 5
+Split: vertical
+Imbalance: balanced
+
+Accuracy:
+  Soft Voting:        83.61% (51/61 correct)
+  Logit Soft Voting:  83.61% (51/61 correct)
+
+Client Times:
+  Key Generation:     269.065041ms
+  Data Encryption:    9.473709ms
+  Data Transfer:      186.93ms
+  Soft Voting Dec:    10.371083ms
+  Logit Soft Dec:     10.63975ms
+
+Data Owner Times:
+  Key Generation:     271.00 ± 4.00 ms
+  Model Encryption:   19.00 ± 0.00 ms
+  Model Transfer:     657.728ms
+  Partial Decryption: 2.00 ± 0.00 ms
+
+CSP Times:
+  Soft Voting:        7.726215458s
+  Logit Soft Voting:  5.5290365s
+  Total Decryption:   51.498ms
