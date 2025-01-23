@@ -1,0 +1,34 @@
+
+=== MNIST Dropout Experiment Results ===
+Number of Data Owners: 20
+Dropout Rate: 0.1
+Distribution: balanced
+Number of Test Samples: 100
+Number of Trials: 1
+
+Overall Results:
+Mean Accuracy: 91.00%
+StdDev Accuracy: 0.00%
+
+Individual Trial Results:
+
+Trial 1:
+Accuracy: 91.00%
+
+Client Times:
+- Key Generation: 482.04 ± 0.00 ms
+- Data Encryption: 3.69 ± 0.03 ms
+- Final Decryption: 7.58 ± 0.06 ms
+- Total Decryption: 110.82 ± 1.90 ms
+
+Data Owner Times:
+- Key Generation: 493.75 ± 0.00 ms
+- Model Encryption: 40.59 ± 0.00 ms
+- Partial Decryption: 0.00 ± 0.00 ms
+
+CSP Times:
+- Inference Time: 26223.90 ± 39.08 ms
+- Ensemble Time: 1.90 ± 0.04 ms
+- Total Compute Time: 26225.81 ± 39.09 ms
+- Client Transfer Latency: 119.60 ± 4.18 ms
+- Data Owner Transfer Latency: 147.88 ± 23.38 ms

@@ -50,7 +50,7 @@ func setupParameters() mkckks.Parameters {
 			0x3fffd0001, 0x400060001,
 			0x400068001, 0x3fff90001,
 			0x400080001, 0x4000a8001,
-			0x400108001, 0x3ffeb8001},
+			0x400108001},
 		P:     []uint64{0x7fffffd8001, 0x7fffffc8001}, // 43, 43
 		Scale: 1 << 34,
 		Sigma: rlwe.DefaultSigma,

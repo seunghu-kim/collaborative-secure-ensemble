@@ -224,6 +224,8 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	decryptionStart := time.Now().UnixNano()
 	ensembleDecrypted := ensembleResult.CopyNew()
 
+	// fmt.Printf("Final Level: %d", ensembleResult.Level())
+
 	ownerIDs := make([]string, 0, len(s.encryptedModels))
 	for ownerID := range s.encryptedModels {
 		ownerIDs = append(ownerIDs, ownerID)
