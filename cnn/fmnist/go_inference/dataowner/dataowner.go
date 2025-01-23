@@ -107,7 +107,6 @@ func (d *DataOwner) EnrollModel(convW [][]float64, convB []float64, fc1w [][]flo
 	defer d.mu.Unlock()
 
 	encryptStart := time.Now()
-
 	encConvWeights := encryptConvWeights(d.mkParams, d.encryptor, convW, d.pk)
 	encConvBias := encryptConvBias(d.mkParams, d.encryptor, convB, d.pk)
 
@@ -117,7 +116,6 @@ func (d *DataOwner) EnrollModel(convW [][]float64, convB []float64, fc1w [][]flo
 	for group := 0; group < 8; group++ {
 		msg := mkckks.NewMessage(d.mkParams)
 		valueIdx := 0
-
 		for d := group * 8; d < (group+1)*8; d++ {
 			diagonalVec := getDiagonalVector(flattenedWeights, 64, 1024, d)
 			for _, val := range diagonalVec {
@@ -125,7 +123,6 @@ func (d *DataOwner) EnrollModel(convW [][]float64, convB []float64, fc1w [][]flo
 				valueIdx++
 			}
 		}
-
 		fc1WeightsCipher[group] = d.encryptor.EncryptMsgNew(msg, d.pk)
 	}
 
@@ -168,10 +165,9 @@ func (d *DataOwner) EnrollModel(convW [][]float64, convB []float64, fc1w [][]flo
 		}
 	}
 	encFC2Bias := d.encryptor.EncryptMsgNew(fc2BiasMsg, d.pk)
-
 	d.timing.ModelEncryptionStats.AddSample(time.Since(encryptStart))
 
-	// Convert to bytes for gRPC transmission
+	serializationStart := time.Now().UnixNano()
 	convWeightsBytes, err := ser.SerializeCiphertext(encConvWeights)
 	if err != nil {
 		return fmt.Errorf("failed to serialize conv weights: %v", err)
@@ -226,17 +222,17 @@ func (d *DataOwner) EnrollModel(convW [][]float64, convB []float64, fc1w [][]flo
 	}
 
 	_, err = d.cspClient.EnrollModel(context.Background(), &pb.EnrollModelRequest{
-		OwnerId:            d.ownerID,
-		ConvWeights:        convWeightsBytes,
-		ConvBias:           convBiasBytes,
-		Fc1Weights:         fc1WeightsBytes,
-		Fc1Bias:            fc1BiasBytes,
-		Fc2Weights:         fc2WeightsBytes,
-		Fc2Bias:            fc2BiasBytes,
-		PublicKey:          pkBytes,
-		RelinearizationKey: rlkBytes,
-		RotationKeys:       allRtkBytes,
-		RequestStartTime:   time.Now().UnixNano(),
+		OwnerId:                d.ownerID,
+		ConvWeights:            convWeightsBytes,
+		ConvBias:               convBiasBytes,
+		Fc1Weights:             fc1WeightsBytes,
+		Fc1Bias:                fc1BiasBytes,
+		Fc2Weights:             fc2WeightsBytes,
+		Fc2Bias:                fc2BiasBytes,
+		PublicKey:              pkBytes,
+		RelinearizationKey:     rlkBytes,
+		RotationKeys:           allRtkBytes,
+		SerializationStartTime: serializationStart,
 	})
 
 	return err

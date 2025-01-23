@@ -141,6 +141,7 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	}
 	c.timing.DataEncryptionStats.AddSample(time.Since(encryptStart))
 
+	serializationStart := time.Now().UnixNano()
 	pkBytes, err := ser.SerializePublicKey(c.pk)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize public key: %v", err)
@@ -166,29 +167,28 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	}
 
 	resp, err := c.cspClient.RequestInference(context.Background(), &pb.InferenceRequest{
-		ClientId:           c.clientID,
-		EncryptedInput:     encInputBytes,
-		PublicKey:          pkBytes,
-		RelinearizationKey: rlkBytes,
-		RotationKeys:       allRtkBytes,
-		RequestStartTime:   time.Now().UnixNano(),
+		ClientId:               c.clientID,
+		EncryptedInput:         encInputBytes,
+		PublicKey:              pkBytes,
+		RelinearizationKey:     rlkBytes,
+		RotationKeys:           allRtkBytes,
+		SerializationStartTime: serializationStart,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("inference request failed: %v", err)
 	}
-
-	decryptStart := time.Now()
-	c.timing.TotalDecryptionStats.AddSample(time.Duration(decryptStart.UnixNano() - resp.DecryptionProtocolStartTime))
 
 	encResult, err := ser.DeserializeCiphertext(resp.EncryptedResult, c.mkParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed to deserialize result: %v", err)
 	}
 
+	decryptStart := time.Now()
 	skSet := mkrlwe.NewSecretKeySet()
 	skSet.AddSecretKey(c.sk)
 	result := c.decryptor.Decrypt(encResult, skSet)
 	c.timing.DecryptionStats.AddSample(time.Since(decryptStart))
+	c.timing.TotalDecryptionStats.AddSample(time.Since(time.Unix(0, resp.DecryptionProtocolStartTime)))
 
 	scores := make([]float64, 10)
 	for i := 0; i < 10; i++ {

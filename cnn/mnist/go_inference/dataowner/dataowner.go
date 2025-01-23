@@ -104,14 +104,12 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 	defer d.mu.Unlock()
 
 	encryptStart := time.Now()
-
 	fc1WeightsCipher := make([]*mkckks.Ciphertext, 8)
 	flattenedWeights := flattenMatrix(fc1w, 1024)
 
 	for group := 0; group < 8; group++ {
 		msg := mkckks.NewMessage(d.mkParams)
 		valueIdx := 0
-
 		for d := group * 8; d < (group+1)*8; d++ {
 			diagonalVec := getDiagonalVector(flattenedWeights, 64, 1024, d)
 			for _, val := range diagonalVec {
@@ -119,7 +117,6 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 				valueIdx++
 			}
 		}
-
 		fc1WeightsCipher[group] = d.encryptor.EncryptMsgNew(msg, d.pk)
 	}
 
@@ -162,9 +159,9 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 		}
 	}
 	encFC2Bias := d.encryptor.EncryptMsgNew(fc2BiasMsg, d.pk)
-
 	d.timing.ModelEncryptionStats.AddSample(time.Since(encryptStart))
 
+	serializationStart := time.Now().UnixNano()
 	fc1WeightsBytes := make([][]byte, 8)
 	for i := 0; i < 8; i++ {
 		bytes, err := ser.SerializeCiphertext(fc1WeightsCipher[i])
@@ -209,15 +206,15 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 	}
 
 	_, err = d.cspClient.EnrollModel(context.Background(), &pb.EnrollModelRequest{
-		OwnerId:            d.ownerID,
-		Fc1Weights:         fc1WeightsBytes,
-		Fc1Bias:            fc1BiasBytes,
-		Fc2Weights:         fc2WeightsBytes,
-		Fc2Bias:            fc2BiasBytes,
-		PublicKey:          pkBytes,
-		RelinearizationKey: rlkBytes,
-		RotationKeys:       allRtkBytes,
-		RequestStartTime:   time.Now().UnixNano(),
+		OwnerId:                d.ownerID,
+		Fc1Weights:             fc1WeightsBytes,
+		Fc1Bias:                fc1BiasBytes,
+		Fc2Weights:             fc2WeightsBytes,
+		Fc2Bias:                fc2BiasBytes,
+		PublicKey:              pkBytes,
+		RelinearizationKey:     rlkBytes,
+		RotationKeys:           allRtkBytes,
+		SerializationStartTime: serializationStart,
 	})
 
 	return err

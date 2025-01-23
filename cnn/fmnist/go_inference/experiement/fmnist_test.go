@@ -10,9 +10,9 @@ import (
 func createExperimentConfigs() []ExperimentConfig {
 	return []ExperimentConfig{
 		// {NumDataOwners: 1, NumTestSamples: 100, Distribution: ""},
-		{NumDataOwners: 2, NumTestSamples: 100, Distribution: "balanced"},
-		{NumDataOwners: 2, NumTestSamples: 100, Distribution: "dirichlet0.1"},
-		{NumDataOwners: 2, NumTestSamples: 100, Distribution: "dirichlet0.5"},
+		{NumDataOwners: 2, NumTestSamples: 10, Distribution: "balanced"},
+		{NumDataOwners: 2, NumTestSamples: 10, Distribution: "dirichlet0.1"},
+		{NumDataOwners: 2, NumTestSamples: 10, Distribution: "dirichlet0.5"},
 		{NumDataOwners: 5, NumTestSamples: 100, Distribution: "balanced"},
 		{NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		{NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.5"},

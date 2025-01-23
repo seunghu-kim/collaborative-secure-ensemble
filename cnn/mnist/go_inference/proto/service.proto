@@ -21,7 +21,7 @@ message EnrollModelRequest {
     bytes public_key = 6;
     bytes relinearization_key = 7;
     repeated bytes rotation_keys = 8;
-    int64 request_start_time = 9;
+    int64 serialization_start_time = 9;  
 }
 
 message EnrollModelResponse {
@@ -35,7 +35,7 @@ message InferenceRequest {
     bytes public_key = 3;
     bytes relinearization_key = 4;
     repeated bytes rotation_keys = 5;
-    int64 request_start_time = 6;
+    int64 serialization_start_time = 6;  
 }
 
 message InferenceResponse {
@@ -46,7 +46,7 @@ message InferenceResponse {
 message PartialDecryptionRequest {
     bytes encrypted_result = 1;
     string party_id = 2;
-    int64 request_start_time = 3;
+    int64 serialization_start_time = 3; 
 }
 
 message PartialDecryptionResponse {

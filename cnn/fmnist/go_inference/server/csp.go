@@ -114,8 +114,8 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	transferLatency := time.Duration(time.Now().UnixNano() - req.RequestStartTime)
-	s.timing.DataOwnerTransferStats.AddSample(transferLatency)
+	deserializeEnd := time.Now().UnixNano()
+	s.timing.DataOwnerTransferStats.AddSample(time.Duration(deserializeEnd - req.SerializationStartTime))
 
 	convWeights, err := ser.DeserializeCiphertext(req.ConvWeights, s.mkParams)
 	if err != nil {
@@ -184,8 +184,8 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	transferLatency := time.Duration(time.Now().UnixNano() - req.RequestStartTime)
-	s.timing.ClientTransferStats.AddSample(transferLatency)
+	deserializeEnd := time.Now().UnixNano()
+	s.timing.ClientTransferStats.AddSample(time.Duration(deserializeEnd - req.SerializationStartTime))
 
 	if err := ser.AddPublicKeyFromBytes(s.pkSet, req.PublicKey, s.mkParams.Parameters); err != nil {
 		return nil, fmt.Errorf("failed to add client public key: %v", err)
@@ -224,8 +224,6 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	decryptionStart := time.Now().UnixNano()
 	ensembleDecrypted := ensembleResult.CopyNew()
 
-	// fmt.Printf("Final Level: %d", ensembleResult.Level())
-
 	ownerIDs := make([]string, 0, len(s.encryptedModels))
 	for ownerID := range s.encryptedModels {
 		ownerIDs = append(ownerIDs, ownerID)
@@ -233,15 +231,16 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	sort.Strings(ownerIDs)
 
 	for _, ownerID := range ownerIDs {
-		emsembleResultBytes, err := ser.SerializeCiphertext(ensembleDecrypted)
+		ensembleResultBytes, err := ser.SerializeCiphertext(ensembleDecrypted)
 		if err != nil {
 			return nil, fmt.Errorf("failed to serialize result: %v", err)
 		}
 
+		serializationStart := time.Now().UnixNano()
 		partialDecBytes, err := s.dataOwnerClients[ownerID].PerformPartialDecryption(ctx, &pb.PartialDecryptionRequest{
-			PartyId:          ownerID,
-			EncryptedResult:  emsembleResultBytes,
-			RequestStartTime: time.Now().UnixNano(),
+			PartyId:                ownerID,
+			EncryptedResult:        ensembleResultBytes,
+			SerializationStartTime: serializationStart,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to get partial decryption from owner %s: %v", ownerID, err)
