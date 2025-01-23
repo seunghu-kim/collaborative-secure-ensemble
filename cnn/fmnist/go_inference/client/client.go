@@ -113,13 +113,13 @@ func (c *Client) LoadTestData(index int) ([]float64, int, error) {
 	}
 
 	input := make([]float64, 784)
-	label, err := strconv.Atoi(records[index][0])
+	label, err := strconv.Atoi(records[index][len(records[index])-1])
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to parse label: %v", err)
 	}
 
 	for i := 0; i < 784; i++ {
-		val, err := strconv.ParseFloat(records[index][i+1], 64)
+		val, err := strconv.ParseFloat(records[index][i], 64)
 		if err != nil {
 			return nil, 0, fmt.Errorf("failed to parse input value: %v", err)
 		}

@@ -199,7 +199,9 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 	}
 
 	for i := 0; i < config.NumTestSamples; i++ {
-		fmt.Printf("Processing test sample %d/%d\n", i+1, config.NumTestSamples)
+		if i%10 == 0 {
+			fmt.Printf("Processing test sample %d/%d\n", i+1, config.NumTestSamples)
+		}
 
 		input, label, err := testClient.LoadTestData(i)
 		if err != nil {
@@ -215,7 +217,7 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 		if predictedClass == label {
 			correctCount++
 		}
-		fmt.Printf("Predicted: %d, Actual: %d\n", predictedClass, label)
+		// fmt.Printf("Predicted: %d, Actual: %d\n", predictedClass, label)
 	}
 
 	fmt.Println("\n[Step 6] Collecting timing information...")
