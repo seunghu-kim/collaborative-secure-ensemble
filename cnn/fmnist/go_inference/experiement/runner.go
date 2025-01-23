@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"cnn/fmnist/go_inference/client"
@@ -165,14 +166,33 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 	fmt.Printf("✓ All %d Data Owners created and started successfully\n", config.NumDataOwners)
 
 	fmt.Println("\n[Step 3] Loading and enrolling models...")
-	for i := 0; i < config.NumDataOwners; i++ {
-		convParams, fc1w, fc1b, fc2w, fc2b, err := loadModelParams(config, i)
-		if err != nil {
-			return ExperimentResults{}, fmt.Errorf("failed to load model params for owner %d: %v", i, err)
-		}
+	var wg sync.WaitGroup
+	errChan := make(chan error, config.NumDataOwners)
 
-		if err := dataOwners[i].EnrollModel(convParams.Kernels, convParams.Bias, fc1w, fc1b, fc2w, fc2b); err != nil {
-			return ExperimentResults{}, fmt.Errorf("failed to enroll model for owner %d: %v", i, err)
+	for i := 0; i < config.NumDataOwners; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+
+			convParams, fc1w, fc1b, fc2w, fc2b, err := loadModelParams(config, index)
+			if err != nil {
+				errChan <- fmt.Errorf("failed to load model params for owner %d: %v", index, err)
+				return
+			}
+
+			if err := dataOwners[index].EnrollModel(convParams.Kernels, convParams.Bias, fc1w, fc1b, fc2w, fc2b); err != nil {
+				errChan <- fmt.Errorf("failed to enroll model for owner %d: %v", index, err)
+				return
+			}
+		}(i)
+	}
+
+	wg.Wait()
+	close(errChan)
+
+	for err := range errChan {
+		if err != nil {
+			return ExperimentResults{}, err
 		}
 	}
 	fmt.Println("✓ All models loaded and enrolled successfully")
@@ -292,43 +312,43 @@ func saveResults(config ExperimentConfig, results ExperimentResults) error {
 
 func writeTimingInfo(file *os.File, timing common.TimingInfo) {
 	fmt.Fprintf(file, "=== Client Times ===\n")
-	fmt.Fprintf(file, "Key Generation: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Key Generation: %.6f ± %.6f ms\n",
 		float64(timing.ClientKeyGenStats.Mean)/float64(time.Millisecond),
 		float64(timing.ClientKeyGenStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Data Encryption: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Data Encryption: %.6f ± %.6f ms\n",
 		float64(timing.DataEncryptionStats.Mean)/float64(time.Millisecond),
 		float64(timing.DataEncryptionStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Final Decryption: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Final Decryption: %.6f ± %.6f ms\n",
 		float64(timing.FinalDecryptionStats.Mean)/float64(time.Millisecond),
 		float64(timing.FinalDecryptionStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Total Decryption: %.2f ± %.2f ms\n\n",
+	fmt.Fprintf(file, "Total Decryption: %.6f ± %.6f ms\n\n",
 		float64(timing.TotalDecryptionStats.Mean)/float64(time.Millisecond),
 		float64(timing.TotalDecryptionStats.StdDev)/float64(time.Millisecond))
 
 	fmt.Fprintf(file, "=== Data Owner Times ===\n")
-	fmt.Fprintf(file, "Key Generation: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Key Generation: %.6f ± %.6f ms\n",
 		float64(timing.DataOwnerKeyGenStats.Mean)/float64(time.Millisecond),
 		float64(timing.DataOwnerKeyGenStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Model Encryption: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Model Encryption: %.6f ± %.6f ms\n",
 		float64(timing.ModelEncryptionStats.Mean)/float64(time.Millisecond),
 		float64(timing.ModelEncryptionStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Partial Decryption: %.2f ± %.2f ms\n\n",
+	fmt.Fprintf(file, "Partial Decryption: %.6f ± %.6f ms\n\n",
 		float64(timing.PartialDecryptionStats.Mean)/float64(time.Millisecond),
 		float64(timing.PartialDecryptionStats.StdDev)/float64(time.Millisecond))
 
 	fmt.Fprintf(file, "=== CSP Times ===\n")
-	fmt.Fprintf(file, "Inference Time: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Inference Time: %.6f ± %.6f ms\n",
 		float64(timing.InferenceStats.Mean)/float64(time.Millisecond),
 		float64(timing.InferenceStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Ensemble Time: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Ensemble Time: %.6f ± %.6f ms\n",
 		float64(timing.EnsembleStats.Mean)/float64(time.Millisecond),
 		float64(timing.EnsembleStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Total Compute Time: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Total Compute Time: %.6f ± %.6f ms\n",
 		float64(timing.TotalComputeStats.Mean)/float64(time.Millisecond),
 		float64(timing.TotalComputeStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Client Transfer Latency: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Client Transfer Latency: %.6f ± %.6f ms\n",
 		float64(timing.ClientTransferStats.Mean)/float64(time.Millisecond),
 		float64(timing.ClientTransferStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Data Owner Transfer Time: %.2f ms\n",
+	fmt.Fprintf(file, "Data Owner Transfer Time: %.6f ms\n",
 		float64(timing.DataOwnerTransferTime)/float64(time.Millisecond))
 }

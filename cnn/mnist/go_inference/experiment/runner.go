@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/ldsec/lattigo/v2/ckks"
@@ -115,33 +116,44 @@ func saveResults(config ExperimentConfig, results ExperimentResults) error {
 	fmt.Fprintf(file, "Accuracy: %.2f%%\n\n", results.Accuracy)
 
 	fmt.Fprintf(file, "=== Client Times ===\n")
-	fmt.Fprintf(file, "Key Generation: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Key Generation: %.6f ± %.6f ms\n",
 		float64(results.Timing.ClientKeyGenStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.ClientKeyGenStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Data Encryption: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Data Encryption: %.6f ± %.6f ms\n",
 		float64(results.Timing.DataEncryptionStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.DataEncryptionStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Final Decryption: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Final Decryption: %.6f ± %.6f ms\n",
 		float64(results.Timing.FinalDecryptionStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.FinalDecryptionStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Total Decryption: %.2f ± %.2f ms\n\n",
+	fmt.Fprintf(file, "Total Decryption: %.6f ± %.6f ms\n\n",
 		float64(results.Timing.TotalDecryptionStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.TotalDecryptionStats.StdDev)/float64(time.Millisecond))
 
+	fmt.Fprintf(file, "=== Data Owner Times ===\n")
+	fmt.Fprintf(file, "Key Generation: %.6f ± %.6f ms\n",
+		float64(results.Timing.DataOwnerKeyGenStats.Mean)/float64(time.Millisecond),
+		float64(results.Timing.DataOwnerKeyGenStats.StdDev)/float64(time.Millisecond))
+	fmt.Fprintf(file, "Model Encryption: %.6f ± %.6f ms\n",
+		float64(results.Timing.ModelEncryptionStats.Mean)/float64(time.Millisecond),
+		float64(results.Timing.ModelEncryptionStats.StdDev)/float64(time.Millisecond))
+	fmt.Fprintf(file, "Partial Decryption: %.6f ± %.6f μs\n\n", // 마이크로초 단위로 변경
+		float64(results.Timing.PartialDecryptionStats.Mean)/float64(time.Microsecond),
+		float64(results.Timing.PartialDecryptionStats.StdDev)/float64(time.Microsecond))
+
 	fmt.Fprintf(file, "=== CSP Times ===\n")
-	fmt.Fprintf(file, "Inference Time: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Inference Time: %.6f ± %.6f ms\n",
 		float64(results.Timing.InferenceStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.InferenceStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Ensemble Time: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Ensemble Time: %.6f ± %.6f ms\n",
 		float64(results.Timing.EnsembleStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.EnsembleStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Total Compute Time: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Total Compute Time: %.6f ± %.6f ms\n",
 		float64(results.Timing.TotalComputeStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.TotalComputeStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Client Transfer Latency: %.2f ± %.2f ms\n",
+	fmt.Fprintf(file, "Client Transfer Latency: %.6f ± %.6f ms\n",
 		float64(results.Timing.ClientTransferStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.ClientTransferStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Data Owner Transfer Time: %.2f ms\n",
+	fmt.Fprintf(file, "Data Owner Transfer Time: %.6f ms\n",
 		float64(results.Timing.DataOwnerTransferTime)/float64(time.Millisecond))
 
 	return nil
@@ -216,16 +228,36 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 	fmt.Printf("✓ All %d Data Owners created and started successfully\n", config.NumDataOwners)
 
 	fmt.Println("\n[Step 3] Loading and enrolling models...")
-	for i := 0; i < config.NumDataOwners; i++ {
-		fc1w, fc1b, fc2w, fc2b, err := loadModelParams(config, i)
-		if err != nil {
-			return ExperimentResults{}, fmt.Errorf("failed to load model params for owner %d: %v", i, err)
-		}
+	var wg sync.WaitGroup
+	errChan := make(chan error, config.NumDataOwners)
 
-		if err := dataOwners[i].EnrollModel(fc1w, fc1b, fc2w, fc2b); err != nil {
-			return ExperimentResults{}, fmt.Errorf("failed to enroll model for owner %d: %v", i, err)
+	for i := 0; i < config.NumDataOwners; i++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+
+			fc1w, fc1b, fc2w, fc2b, err := loadModelParams(config, index)
+			if err != nil {
+				errChan <- fmt.Errorf("failed to load model params for owner %d: %v", index, err)
+				return
+			}
+
+			if err := dataOwners[index].EnrollModel(fc1w, fc1b, fc2w, fc2b); err != nil {
+				errChan <- fmt.Errorf("failed to enroll model for owner %d: %v", index, err)
+				return
+			}
+		}(i)
+	}
+
+	wg.Wait()
+	close(errChan)
+
+	for err := range errChan {
+		if err != nil {
+			return ExperimentResults{}, err
 		}
 	}
+
 	fmt.Println("✓ All models loaded and enrolled successfully")
 
 	fmt.Println("\n[Step 4] Setting up Client...")
