@@ -83,9 +83,8 @@ func TestMNISTEnsemble(t *testing.T) {
 			t.Logf("- Client Transfer Latency: %.2f ± %.2f ms",
 				float64(results.Timing.ClientTransferStats.Mean)/float64(time.Millisecond),
 				float64(results.Timing.ClientTransferStats.StdDev)/float64(time.Millisecond))
-			t.Logf("- Data Owner Transfer Latency: %.2f ± %.2f ms",
-				float64(results.Timing.DataOwnerTransferStats.Mean)/float64(time.Millisecond),
-				float64(results.Timing.DataOwnerTransferStats.StdDev)/float64(time.Millisecond))
+			t.Logf("- Data Owner Transfer Latency: %.2f ms",
+				float64(results.Timing.DataOwnerTransferTime)/float64(time.Millisecond))
 		})
 	}
 }

@@ -45,9 +45,9 @@ type TimingInfo struct {
 	PartialDecryptionStats TimingStats
 
 	// CSP timings
-	InferenceStats         TimingStats
-	EnsembleStats          TimingStats
-	TotalComputeStats      TimingStats
-	ClientTransferStats    TimingStats
-	DataOwnerTransferStats TimingStats
+	InferenceStats        TimingStats
+	EnsembleStats         TimingStats
+	TotalComputeStats     TimingStats
+	ClientTransferStats   TimingStats
+	DataOwnerTransferTime time.Duration
 }

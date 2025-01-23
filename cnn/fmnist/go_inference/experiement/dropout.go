@@ -188,7 +188,7 @@ func runDropoutTrial(config ExperimentConfig, onlineOwners []int, mkParams mkckk
 	timing.EnsembleStats = cspTiming.EnsembleStats
 	timing.TotalComputeStats = cspTiming.TotalComputeStats
 	timing.ClientTransferStats = cspTiming.ClientTransferStats
-	timing.DataOwnerTransferStats = cspTiming.DataOwnerTransferStats
+	timing.DataOwnerTransferTime = cspTiming.DataOwnerTransferTime
 
 	clientTiming := testClient.GetTiming()
 	timing.DataEncryptionStats = clientTiming.DataEncryptionStats

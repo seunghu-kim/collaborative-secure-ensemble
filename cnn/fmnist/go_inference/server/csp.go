@@ -19,11 +19,11 @@ import (
 )
 
 type CSPTiming struct {
-	InferenceStats         common.TimingStats
-	EnsembleStats          common.TimingStats
-	TotalComputeStats      common.TimingStats
-	ClientTransferStats    common.TimingStats
-	DataOwnerTransferStats common.TimingStats
+	InferenceStats        common.TimingStats
+	EnsembleStats         common.TimingStats
+	TotalComputeStats     common.TimingStats
+	ClientTransferStats   common.TimingStats
+	DataOwnerTransferTime time.Duration
 }
 
 type EncryptedFMNISTModel struct {
@@ -115,17 +115,7 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 	defer s.mu.Unlock()
 
 	deserializeEnd := time.Now().UnixNano()
-	s.timing.DataOwnerTransferStats.AddSample(time.Duration(deserializeEnd - req.SerializationStartTime))
-
-	convWeights, err := ser.DeserializeCiphertext(req.ConvWeights, s.mkParams)
-	if err != nil {
-		return nil, fmt.Errorf("failed to deserialize conv weights: %v", err)
-	}
-
-	convBias, err := ser.DeserializeCiphertext(req.ConvBias, s.mkParams)
-	if err != nil {
-		return nil, fmt.Errorf("failed to deserialize conv bias: %v", err)
-	}
+	s.timing.DataOwnerTransferTime = time.Duration(deserializeEnd - req.SerializationStartTime)
 
 	var fc1Weights [8]*mkckks.Ciphertext
 	for i := 0; i < 8; i++ {
@@ -166,12 +156,10 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 	}
 
 	s.encryptedModels[req.OwnerId] = &EncryptedFMNISTModel{
-		ConvWeights: convWeights,
-		ConvBias:    convBias,
-		FC1Weights:  fc1Weights,
-		FC1Bias:     fc1Bias,
-		FC2Weights:  fc2Weights,
-		FC2Bias:     fc2Bias,
+		FC1Weights: fc1Weights,
+		FC1Bias:    fc1Bias,
+		FC2Weights: fc2Weights,
+		FC2Bias:    fc2Bias,
 	}
 
 	return &pb.EnrollModelResponse{

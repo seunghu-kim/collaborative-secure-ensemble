@@ -20,11 +20,11 @@ import (
 )
 
 type CSPTiming struct {
-	InferenceStats         common.TimingStats
-	EnsembleStats          common.TimingStats
-	TotalComputeStats      common.TimingStats
-	ClientTransferStats    common.TimingStats
-	DataOwnerTransferStats common.TimingStats
+	InferenceStats        common.TimingStats
+	EnsembleStats         common.TimingStats
+	TotalComputeStats     common.TimingStats
+	ClientTransferStats   common.TimingStats
+	DataOwnerTransferTime time.Duration
 }
 
 type EncryptedMNISTModel struct {
@@ -114,7 +114,7 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 	defer s.mu.Unlock()
 
 	deserializeEnd := time.Now().UnixNano()
-	s.timing.DataOwnerTransferStats.AddSample(time.Duration(deserializeEnd - req.SerializationStartTime))
+	s.timing.DataOwnerTransferTime = time.Duration(deserializeEnd - req.SerializationStartTime)
 
 	var fc1Weights [8]*mkckks.Ciphertext
 	for i := 0; i < 8; i++ {

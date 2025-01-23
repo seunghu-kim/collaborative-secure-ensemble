@@ -141,9 +141,8 @@ func saveResults(config ExperimentConfig, results ExperimentResults) error {
 	fmt.Fprintf(file, "Client Transfer Latency: %.2f ± %.2f ms\n",
 		float64(results.Timing.ClientTransferStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.ClientTransferStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Data Owner Transfer Latency: %.2f ± %.2f ms\n",
-		float64(results.Timing.DataOwnerTransferStats.Mean)/float64(time.Millisecond),
-		float64(results.Timing.DataOwnerTransferStats.StdDev)/float64(time.Millisecond))
+	fmt.Fprintf(file, "Data Owner Transfer Time: %.2f ms\n",
+		float64(results.Timing.DataOwnerTransferTime)/float64(time.Millisecond))
 
 	return nil
 }
@@ -279,7 +278,7 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 	timing.EnsembleStats = cspTiming.EnsembleStats
 	timing.TotalComputeStats = cspTiming.TotalComputeStats
 	timing.ClientTransferStats = cspTiming.ClientTransferStats
-	timing.DataOwnerTransferStats = cspTiming.DataOwnerTransferStats
+	timing.DataOwnerTransferTime = cspTiming.DataOwnerTransferTime
 
 	clientTiming := testClient.GetTiming()
 	timing.DataEncryptionStats = clientTiming.DataEncryptionStats

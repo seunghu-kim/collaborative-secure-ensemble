@@ -226,7 +226,7 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 	timing.EnsembleStats = cspTiming.EnsembleStats
 	timing.TotalComputeStats = cspTiming.TotalComputeStats
 	timing.ClientTransferStats = cspTiming.ClientTransferStats
-	timing.DataOwnerTransferStats = cspTiming.DataOwnerTransferStats
+	timing.DataOwnerTransferTime = cspTiming.DataOwnerTransferTime
 
 	clientTiming := testClient.GetTiming()
 	timing.DataEncryptionStats = clientTiming.DataEncryptionStats
@@ -329,7 +329,6 @@ func writeTimingInfo(file *os.File, timing common.TimingInfo) {
 	fmt.Fprintf(file, "Client Transfer Latency: %.2f ± %.2f ms\n",
 		float64(timing.ClientTransferStats.Mean)/float64(time.Millisecond),
 		float64(timing.ClientTransferStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Data Owner Transfer Latency: %.2f ± %.2f ms\n",
-		float64(timing.DataOwnerTransferStats.Mean)/float64(time.Millisecond),
-		float64(timing.DataOwnerTransferStats.StdDev)/float64(time.Millisecond))
+	fmt.Fprintf(file, "Data Owner Transfer Time: %.2f ms\n",
+		float64(timing.DataOwnerTransferTime)/float64(time.Millisecond))
 }

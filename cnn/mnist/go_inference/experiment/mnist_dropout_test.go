@@ -243,7 +243,7 @@ func runDropoutTrial(t *testing.T, config ExperimentConfig, onlineOwners []int) 
 	timing.EnsembleStats = cspTiming.EnsembleStats
 	timing.TotalComputeStats = cspTiming.TotalComputeStats
 	timing.ClientTransferStats = cspTiming.ClientTransferStats
-	timing.DataOwnerTransferStats = cspTiming.DataOwnerTransferStats
+	timing.DataOwnerTransferTime = cspTiming.DataOwnerTransferTime
 	timing.ClientKeyGenStats = clientTiming.KeyGenStats
 	timing.DataEncryptionStats = clientTiming.DataEncryptionStats
 	timing.FinalDecryptionStats = clientTiming.DecryptionStats
@@ -382,8 +382,8 @@ CSP Times:
 		float64(timing.TotalComputeStats.StdDev)/float64(time.Millisecond),
 		float64(timing.ClientTransferStats.Mean)/float64(time.Millisecond),
 		float64(timing.ClientTransferStats.StdDev)/float64(time.Millisecond),
-		float64(timing.DataOwnerTransferStats.Mean)/float64(time.Millisecond),
-		float64(timing.DataOwnerTransferStats.StdDev)/float64(time.Millisecond))
+		float64(timing.DataOwnerTransferTime)/float64(time.Millisecond),
+	)
 }
 
 func printTimingInfo(timing common.TimingInfo) {
@@ -426,9 +426,9 @@ func printTimingInfo(timing common.TimingInfo) {
 	fmt.Printf("- Client Transfer Latency: %.2f ± %.2f ms\n",
 		float64(timing.ClientTransferStats.Mean)/float64(time.Millisecond),
 		float64(timing.ClientTransferStats.StdDev)/float64(time.Millisecond))
-	fmt.Printf("- Data Owner Transfer Latency: %.2f ± %.2f ms\n",
-		float64(timing.DataOwnerTransferStats.Mean)/float64(time.Millisecond),
-		float64(timing.DataOwnerTransferStats.StdDev)/float64(time.Millisecond))
+	fmt.Printf("- Data Owner Transfer Latency: %.2f ms\n",
+		float64(timing.DataOwnerTransferTime)/float64(time.Millisecond),
+	)
 }
 
 func cleanupDataOwners(cspServer *server.CSPServer, dataOwners []*dataowner.DataOwner) {
