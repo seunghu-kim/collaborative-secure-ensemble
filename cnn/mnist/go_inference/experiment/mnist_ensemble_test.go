@@ -10,10 +10,10 @@ import (
 func TestMNISTEnsemble(t *testing.T) {
 	configs := []ExperimentConfig{
 		// {NumDataOwners: 1, NumTestSamples: 1, Distribution: ""},
-		// {NumDataOwners: 2, NumTestSamples: 1, Distribution: "balanced"},
+		{NumDataOwners: 2, NumTestSamples: 10, Distribution: "balanced"},
 		// {NumDataOwners: 2, NumTestSamples: 1, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 2, NumTestSamples: 10, Distribution: "dirichlet0.5"},
-		// {NumDataOwners: 5, NumTestSamples: 10, Distribution: "balanced"},
+		{NumDataOwners: 5, NumTestSamples: 10, Distribution: "balanced"},
 		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.5"},
 		{NumDataOwners: 10, NumTestSamples: 10, Distribution: "balanced"},
@@ -66,9 +66,8 @@ func TestMNISTEnsemble(t *testing.T) {
 			t.Logf("- Model Encryption: %.2f ± %.2f ms",
 				float64(results.Timing.ModelEncryptionStats.Mean)/float64(time.Millisecond),
 				float64(results.Timing.ModelEncryptionStats.StdDev)/float64(time.Millisecond))
-			t.Logf("- Partial Decryption: %.2f ± %.2f ms",
-				float64(results.Timing.PartialDecryptionStats.Mean)/float64(time.Millisecond),
-				float64(results.Timing.PartialDecryptionStats.StdDev)/float64(time.Millisecond))
+			t.Logf("- Partial Decryption: %.9f ms",
+				float64(results.Timing.PartialDecryptionTime)/float64(time.Millisecond))
 
 			t.Logf("\n=== CSP Times ===")
 			t.Logf("- Inference Time: %.2f ± %.2f ms",

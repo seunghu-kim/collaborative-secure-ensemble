@@ -18,9 +18,9 @@ import (
 )
 
 type DataOwnerTiming struct {
-	KeyGenStats            common.TimingStats
-	ModelEncryptionStats   common.TimingStats
-	PartialDecryptionStats common.TimingStats
+	KeyGenStats           common.TimingStats
+	ModelEncryptionStats  common.TimingStats
+	PartialDecryptionTime time.Duration
 }
 
 type DataOwner struct {
@@ -232,14 +232,8 @@ func (d *DataOwner) PerformPartialDecryption(ctx context.Context, req *pb.Partia
 	startTime := time.Now().UnixNano()
 	decryptor := mkckks.NewDecryptor(d.mkParams)
 	decryptor.PartialDecrypt(encResult, d.sk)
-	decryptionTime := time.Duration(time.Now().UnixNano() - startTime)
 
-	d.timing.PartialDecryptionStats = common.TimingStats{
-		Mean:    decryptionTime,
-		StdDev:  0,
-		Samples: []time.Duration{decryptionTime},
-	}
-
+	d.timing.PartialDecryptionTime = time.Duration(time.Now().UnixNano() - startTime)
 	resultBytes, err := ser.SerializeCiphertext(encResult)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize partial decryption: %v", err)

@@ -40,9 +40,9 @@ type TimingInfo struct {
 	TotalDecryptionStats TimingStats
 
 	// Data owner statistics
-	DataOwnerKeyGenStats   TimingStats
-	ModelEncryptionStats   TimingStats
-	PartialDecryptionStats TimingStats
+	DataOwnerKeyGenStats  TimingStats
+	ModelEncryptionStats  TimingStats
+	PartialDecryptionTime time.Duration
 
 	// CSP timings
 	InferenceStats        TimingStats

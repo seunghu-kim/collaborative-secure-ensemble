@@ -215,7 +215,7 @@ func runDropoutTrial(t *testing.T, config ExperimentConfig, onlineOwners []int) 
 		ownerTiming := owner.GetTiming()
 		timing.DataOwnerKeyGenStats = ownerTiming.KeyGenStats
 		timing.ModelEncryptionStats = ownerTiming.ModelEncryptionStats
-		timing.PartialDecryptionStats = ownerTiming.PartialDecryptionStats
+		timing.PartialDecryptionTime = ownerTiming.PartialDecryptionTime
 	}
 
 	for i := 0; i < config.NumTestSamples; i++ {
@@ -351,13 +351,13 @@ Client Times:
 Data Owner Times:
 - Key Generation: %.2f ± %.2f ms
 - Model Encryption: %.2f ± %.2f ms
-- Partial Decryption: %.2f ± %.2f ms
+- Partial Decryption: %.6f ms
 
 CSP Times:
 - Inference Time: %.2f ± %.2f ms
 - Ensemble Time: %.2f ± %.2f ms
 - Total Compute Time: %.2f ± %.2f ms
-- Client Transfer Latency: %.2f ± %.2f ms
+- Client Transfer Latency: %.6f ms
 - Data Owner Transfer Latency: %.2f ± %.2f ms
 `,
 		float64(timing.ClientKeyGenStats.Mean)/float64(time.Millisecond),
@@ -372,8 +372,7 @@ CSP Times:
 		float64(timing.DataOwnerKeyGenStats.StdDev)/float64(time.Millisecond),
 		float64(timing.ModelEncryptionStats.Mean)/float64(time.Millisecond),
 		float64(timing.ModelEncryptionStats.StdDev)/float64(time.Millisecond),
-		float64(timing.PartialDecryptionStats.Mean)/float64(time.Millisecond),
-		float64(timing.PartialDecryptionStats.StdDev)/float64(time.Millisecond),
+		float64(timing.PartialDecryptionTime)/float64(time.Millisecond),
 		float64(timing.InferenceStats.Mean)/float64(time.Millisecond),
 		float64(timing.InferenceStats.StdDev)/float64(time.Millisecond),
 		float64(timing.EnsembleStats.Mean)/float64(time.Millisecond),
@@ -409,9 +408,9 @@ func printTimingInfo(timing common.TimingInfo) {
 	fmt.Printf("- Model Encryption: %.2f ± %.2f ms\n",
 		float64(timing.ModelEncryptionStats.Mean)/float64(time.Millisecond),
 		float64(timing.ModelEncryptionStats.StdDev)/float64(time.Millisecond))
-	fmt.Printf("- Partial Decryption: %.2f ± %.2f ms\n",
-		float64(timing.PartialDecryptionStats.Mean)/float64(time.Millisecond),
-		float64(timing.PartialDecryptionStats.StdDev)/float64(time.Millisecond))
+	fmt.Printf("- Partial Decryption: %.2f ms\n",
+		float64(timing.PartialDecryptionTime)/float64(time.Millisecond),
+	)
 
 	fmt.Printf("\nCSP Times:\n")
 	fmt.Printf("- Inference Time: %.2f ± %.2f ms\n",

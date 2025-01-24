@@ -135,9 +135,8 @@ func saveResults(config ExperimentConfig, results ExperimentResults) error {
 	fmt.Fprintf(file, "Model Encryption: %.6f ± %.6f ms\n",
 		float64(results.Timing.ModelEncryptionStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.ModelEncryptionStats.StdDev)/float64(time.Millisecond))
-	fmt.Fprintf(file, "Partial Decryption: %.6f ± %.6f μs\n\n", // 마이크로초 단위로 변경
-		float64(results.Timing.PartialDecryptionStats.Mean)/float64(time.Microsecond),
-		float64(results.Timing.PartialDecryptionStats.StdDev)/float64(time.Microsecond))
+	fmt.Fprintf(file, "Partial Decryption: %.6f ms\n\n",
+		float64(results.Timing.PartialDecryptionTime)/float64(time.Millisecond))
 
 	fmt.Fprintf(file, "=== CSP Times ===\n")
 	fmt.Fprintf(file, "Inference Time: %.6f ± %.6f ms\n",
@@ -257,7 +256,7 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 		ownerTiming := owner.GetTiming()
 		timing.DataOwnerKeyGenStats = ownerTiming.KeyGenStats
 		timing.ModelEncryptionStats = ownerTiming.ModelEncryptionStats
-		timing.PartialDecryptionStats = ownerTiming.PartialDecryptionStats
+		timing.PartialDecryptionTime = ownerTiming.PartialDecryptionTime
 	}
 
 	for i := 0; i < config.NumTestSamples; i++ {
