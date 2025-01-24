@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"cnn/fmnist/go_inference/client"
@@ -166,35 +165,17 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 	fmt.Printf("✓ All %d Data Owners created and started successfully\n", config.NumDataOwners)
 
 	fmt.Println("\n[Step 3] Loading and enrolling models...")
-	var wg sync.WaitGroup
-	errChan := make(chan error, config.NumDataOwners)
-
 	for i := 0; i < config.NumDataOwners; i++ {
-		wg.Add(1)
-		go func(index int) {
-			defer wg.Done()
-
-			convParams, fc1w, fc1b, fc2w, fc2b, err := loadModelParams(config, index)
-			if err != nil {
-				errChan <- fmt.Errorf("failed to load model params for owner %d: %v", index, err)
-				return
-			}
-
-			if err := dataOwners[index].EnrollModel(convParams.Kernels, convParams.Bias, fc1w, fc1b, fc2w, fc2b); err != nil {
-				errChan <- fmt.Errorf("failed to enroll model for owner %d: %v", index, err)
-				return
-			}
-		}(i)
-	}
-
-	wg.Wait()
-	close(errChan)
-
-	for err := range errChan {
+		convParams, fc1w, fc1b, fc2w, fc2b, err := loadModelParams(config, i)
 		if err != nil {
-			return ExperimentResults{}, err
+			return ExperimentResults{}, fmt.Errorf("failed to load model params for owner %d: %v", i, err)
+		}
+
+		if err := dataOwners[i].EnrollModel(convParams.Kernels, convParams.Bias, fc1w, fc1b, fc2w, fc2b); err != nil {
+			return ExperimentResults{}, fmt.Errorf("failed to enroll model for owner %d: %v", i, err)
 		}
 	}
+
 	fmt.Println("✓ All models loaded and enrolled successfully")
 
 	fmt.Println("\n[Step 4] Setting up Client...")

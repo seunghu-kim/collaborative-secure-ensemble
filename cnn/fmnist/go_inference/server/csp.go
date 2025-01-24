@@ -117,6 +117,16 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 	deserializeEnd := time.Now().UnixNano()
 	s.timing.DataOwnerTransferTime = time.Duration(deserializeEnd - req.SerializationStartTime)
 
+	convWeights, err := ser.DeserializeCiphertext(req.ConvWeights, s.mkParams)
+	if err != nil {
+		return nil, fmt.Errorf("failed to deserialize conv weights: %v", err)
+	}
+
+	convBias, err := ser.DeserializeCiphertext(req.ConvBias, s.mkParams)
+	if err != nil {
+		return nil, fmt.Errorf("failed to deserialize conv bias: %v", err)
+	}
+
 	var fc1Weights [8]*mkckks.Ciphertext
 	for i := 0; i < 8; i++ {
 		ct, err := ser.DeserializeCiphertext(req.Fc1Weights[i], s.mkParams)
@@ -156,10 +166,12 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 	}
 
 	s.encryptedModels[req.OwnerId] = &EncryptedFMNISTModel{
-		FC1Weights: fc1Weights,
-		FC1Bias:    fc1Bias,
-		FC2Weights: fc2Weights,
-		FC2Bias:    fc2Bias,
+		ConvWeights: convWeights,
+		ConvBias:    convBias,
+		FC1Weights:  fc1Weights,
+		FC1Bias:     fc1Bias,
+		FC2Weights:  fc2Weights,
+		FC2Bias:     fc2Bias,
 	}
 
 	return &pb.EnrollModelResponse{

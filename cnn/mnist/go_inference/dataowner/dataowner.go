@@ -224,15 +224,21 @@ func (d *DataOwner) PerformPartialDecryption(ctx context.Context, req *pb.Partia
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	startTime := time.Now().UnixNano()
 	encResult, err := ser.DeserializeCiphertext(req.EncryptedResult, d.mkParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed to deserialize encrypted result: %v", err)
 	}
 
+	startTime := time.Now().UnixNano()
 	decryptor := mkckks.NewDecryptor(d.mkParams)
 	decryptor.PartialDecrypt(encResult, d.sk)
-	d.timing.PartialDecryptionStats.AddSample(time.Duration(time.Now().UnixNano() - startTime))
+	decryptionTime := time.Duration(time.Now().UnixNano() - startTime)
+
+	d.timing.PartialDecryptionStats = common.TimingStats{
+		Mean:    decryptionTime,
+		StdDev:  0,
+		Samples: []time.Duration{decryptionTime},
+	}
 
 	resultBytes, err := ser.SerializeCiphertext(encResult)
 	if err != nil {

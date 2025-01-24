@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -156,28 +155,31 @@ func enrollModels(dataOwners []*dataowner.DataOwner, config ExperimentConfig) er
 		return fmt.Errorf("failed to unmarshal models: %v", err)
 	}
 
-	var wg sync.WaitGroup
-	errChan := make(chan error, len(dataOwners))
+	// var wg sync.WaitGroup
+	// errChan := make(chan error, len(dataOwners))
 
+	// for i, owner := range dataOwners {
+	// 	wg.Add(1)
+	// 	go func(index int, owner *dataowner.DataOwner) {
+	// 		defer wg.Done()
+	// 		if err := owner.EnrollModel(models[index].Weights, models[index].Intercept); err != nil {
+	// 			errChan <- fmt.Errorf("failed to enroll model for owner %d: %v", index, err)
+	// 		}
+	// 	}(i, owner)
+	// }
+
+	// wg.Wait()
+	// close(errChan)
+	// for err := range errChan {
+	// 	if err != nil {
+	// 		return err
+	// 	}
+	// }
 	for i, owner := range dataOwners {
-		wg.Add(1)
-		go func(index int, owner *dataowner.DataOwner) {
-			defer wg.Done()
-			if err := owner.EnrollModel(models[index].Weights, models[index].Intercept); err != nil {
-				errChan <- fmt.Errorf("failed to enroll model for owner %d: %v", index, err)
-			}
-		}(i, owner)
-	}
-
-	wg.Wait()
-	close(errChan)
-
-	for err := range errChan {
-		if err != nil {
-			return err
+		if err := owner.EnrollModel(models[i].Weights, models[i].Intercept); err != nil {
+			return fmt.Errorf("failed to enroll model for owner %d: %v", i, err)
 		}
 	}
-
 	return nil
 }
 
