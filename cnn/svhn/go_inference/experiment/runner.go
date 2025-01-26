@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"cnn/svhn/go_inference/client"
@@ -155,10 +156,11 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 
 	fmt.Println("✓ CSP server started successfully")
 
-	fmt.Println("\n[Step 2] Setting up Data Owners...")
+	fmt.Println("\n[Step 2] Setting up and enrolling Data Owners sequentially...")
 	dataOwners := make([]*dataowner.DataOwner, config.NumDataOwners)
 
 	for i := 0; i < config.NumDataOwners; i++ {
+		fmt.Printf("\nProcessing Data Owner %d/%d\n", i+1, config.NumDataOwners)
 		ownerID := fmt.Sprintf("owner%d", i)
 
 		address, err := common.GetAvailableAddress()
@@ -185,25 +187,28 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 			return ExperimentResults{}, fmt.Errorf("failed to connect CSP to owner %d: %v", i, err)
 		}
 
-		dataOwners[i] = owner
-	}
-	fmt.Printf("✓ All %d Data Owners created and started successfully\n", config.NumDataOwners)
-
-	fmt.Println("\n[Step 3] Loading and enrolling models...")
-	for i := 0; i < config.NumDataOwners; i++ {
 		modelPath := getModelPath(config, i)
 		modelParams, err := loadModelParams(modelPath)
 		if err != nil {
 			return ExperimentResults{}, fmt.Errorf("failed to load model %d: %v", i, err)
 		}
 
-		if err := dataOwners[i].EnrollModel(modelParams); err != nil {
+		if err := owner.EnrollModel(modelParams); err != nil {
 			return ExperimentResults{}, fmt.Errorf("failed to enroll model %d: %v", i, err)
 		}
-	}
-	fmt.Println("✓ All models loaded and enrolled successfully")
 
-	fmt.Println("\n[Step 4] Setting up Client...")
+		owner.ClearKeys()
+		runtime.GC()
+
+		dataOwners[i] = owner
+
+		// Add delay between owners to ensure memory cleanup
+		time.Sleep(5 * time.Second)
+
+		fmt.Printf("✓ Data Owner %d setup and enrolled successfully\n", i+1)
+	}
+
+	fmt.Println("\n[Step 3] Setting up Client...")
 	testClient, err := client.NewClient("client", mkParams, cspAddress)
 	if err != nil {
 		return ExperimentResults{}, fmt.Errorf("failed to create client: %v", err)
@@ -214,7 +219,7 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 	}
 	fmt.Println("✓ Client setup completed successfully")
 
-	fmt.Println("\n[Step 5] Performing inference...")
+	fmt.Println("\n[Step 4] Performing inference...")
 	correctCount := 0
 
 	for _, owner := range dataOwners {
@@ -225,7 +230,7 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 	}
 
 	for i := 0; i < config.NumTestSamples; i++ {
-		if i%10 == 0 {
+		if i%1 == 0 {
 			fmt.Printf("Processing test sample %d/%d\n", i+1, config.NumTestSamples)
 		}
 
@@ -243,11 +248,9 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 		if predictedClass == label {
 			correctCount++
 		}
-		// fmt.Printf("\npredict: %d", predictedClass)
-		// fmt.Printf("\nreal: %d\n", label)
 	}
 
-	fmt.Println("\n[Step 6] Collecting timing information...")
+	fmt.Println("\n[Step 5] Collecting timing information...")
 	cspTiming := cspServer.GetTiming()
 	timing.InferenceStats = cspTiming.InferenceStats
 	timing.EnsembleStats = cspTiming.EnsembleStats

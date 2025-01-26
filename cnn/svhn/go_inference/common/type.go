@@ -59,3 +59,20 @@ type ModelParams struct {
 	ConvParams       ConvParams       `json:"conv_params"`
 	ClassifierParams ClassifierParams `json:"classifier_params"`
 }
+
+type StoredModel struct {
+	Conv1Weights [][]byte
+	Conv1Bias    []byte
+	Conv2Weights [][]byte
+	Conv2Bias    []byte
+	FC1Weights   [][]byte
+	FC1Bias      []byte
+	FC2Weights   []byte
+	FC2Bias      []byte
+}
+
+type StoredKeys struct {
+	PublicKey          []byte
+	RelinearizationKey []byte
+	RotationKeys       [][]byte
+}

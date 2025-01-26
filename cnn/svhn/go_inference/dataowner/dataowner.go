@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"runtime"
 	"sync"
 	"time"
 
@@ -37,6 +38,18 @@ type DataOwner struct {
 	cspClient pb.CSPServiceClient
 	timing    DataOwnerTiming
 	mu        sync.RWMutex
+}
+
+func (d *DataOwner) ClearKeys() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	d.pk = nil
+	d.rlk = nil
+	d.rtks = nil
+	d.encryptor = nil
+	d.evaluator = nil
+	runtime.GC()
 }
 
 func NewDataOwner(ownerID string, params mkckks.Parameters, cspAddr string) (*DataOwner, error) {
@@ -108,10 +121,8 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 	defer d.mu.Unlock()
 
 	encryptStart := time.Now()
-
 	encryptor := mkckks.NewEncryptor(d.mkParams)
 
-	// Conv1 weights encryption
 	var conv1WeightsEnc [6]*mkckks.Ciphertext
 	encodedConv1Weights := encodeConv1Weight(modelParams.ConvParams.Conv1.Weight)
 	for i := 0; i < 6; i++ {
@@ -122,12 +133,10 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		conv1WeightsEnc[i] = encryptor.EncryptMsgNew(msg, d.pk)
 	}
 
-	// Conv1 bias encryption
 	conv1BiasMsg := mkckks.NewMessage(d.mkParams)
 	copy(conv1BiasMsg.Value, encodeConv1Bias(modelParams.ConvParams.Conv1.Bias))
 	conv1BiasEnc := encryptor.EncryptMsgNew(conv1BiasMsg, d.pk)
 
-	// Conv2 weights encryption
 	var conv2WeightsEnc [64]*mkckks.Ciphertext
 	encodedConv2Weights := encodeConv2Weights(modelParams.ConvParams.Conv2.Weight)
 	for i := 0; i < 64; i++ {
@@ -136,12 +145,10 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		conv2WeightsEnc[i] = encryptor.EncryptMsgNew(msg, d.pk)
 	}
 
-	// Conv2 bias encryption
 	conv2BiasMsg := mkckks.NewMessage(d.mkParams)
 	copy(conv2BiasMsg.Value, encodeConv2Bias(modelParams.ConvParams.Conv2.Bias))
 	conv2BiasEnc := encryptor.EncryptMsgNew(conv2BiasMsg, d.pk)
 
-	// FC1 weights encryption
 	var fc1WeightsEnc [16]*mkckks.Ciphertext
 	encodedFC1Weights := encodeFC1Weights(modelParams.ClassifierParams.FC1.Weight)
 	for i := 0; i < 16; i++ {
@@ -150,24 +157,20 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		fc1WeightsEnc[i] = encryptor.EncryptMsgNew(msg, d.pk)
 	}
 
-	// FC1 bias encryption
 	fc1BiasMsg := mkckks.NewMessage(d.mkParams)
 	copy(fc1BiasMsg.Value, encodeFC1Bias(modelParams.ClassifierParams.FC1.Bias))
 	fc1BiasEnc := encryptor.EncryptMsgNew(fc1BiasMsg, d.pk)
 
-	// FC2 weights encryption
 	fc2WeightsMsg := mkckks.NewMessage(d.mkParams)
 	copy(fc2WeightsMsg.Value, encodeFC2Weight(modelParams.ClassifierParams.FC2.Weight))
 	fc2WeightsEnc := encryptor.EncryptMsgNew(fc2WeightsMsg, d.pk)
 
-	// FC2 bias encryption
 	fc2BiasMsg := mkckks.NewMessage(d.mkParams)
 	copy(fc2BiasMsg.Value, encodeFC2Bias(modelParams.ClassifierParams.FC2.Bias))
 	fc2BiasEnc := encryptor.EncryptMsgNew(fc2BiasMsg, d.pk)
 
 	d.timing.ModelEncryptionStats.AddSample(time.Since(encryptStart))
 
-	// Convert to bytes and send to CSP
 	conv1WeightsBytes := make([][]byte, 6)
 	for i := 0; i < 6; i++ {
 		bytes, err := ser.SerializeCiphertext(conv1WeightsEnc[i])
@@ -175,12 +178,14 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 			return fmt.Errorf("failed to serialize Conv1 weight %d: %v", i, err)
 		}
 		conv1WeightsBytes[i] = bytes
+		conv1WeightsEnc[i] = nil
 	}
 
 	conv1BiasBytes, err := ser.SerializeCiphertext(conv1BiasEnc)
 	if err != nil {
 		return fmt.Errorf("failed to serialize Conv1 bias: %v", err)
 	}
+	conv1BiasEnc = nil
 
 	conv2WeightsBytes := make([][]byte, 64)
 	for i := 0; i < 64; i++ {
@@ -189,12 +194,14 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 			return fmt.Errorf("failed to serialize Conv2 weight %d: %v", i, err)
 		}
 		conv2WeightsBytes[i] = bytes
+		conv2WeightsEnc[i] = nil
 	}
 
 	conv2BiasBytes, err := ser.SerializeCiphertext(conv2BiasEnc)
 	if err != nil {
 		return fmt.Errorf("failed to serialize Conv2 bias: %v", err)
 	}
+	conv2BiasEnc = nil
 
 	fc1WeightsBytes := make([][]byte, 16)
 	for i := 0; i < 16; i++ {
@@ -203,22 +210,26 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 			return fmt.Errorf("failed to serialize FC1 weight %d: %v", i, err)
 		}
 		fc1WeightsBytes[i] = bytes
+		fc1WeightsEnc[i] = nil
 	}
 
 	fc1BiasBytes, err := ser.SerializeCiphertext(fc1BiasEnc)
 	if err != nil {
 		return fmt.Errorf("failed to serialize FC1 bias: %v", err)
 	}
+	fc1BiasEnc = nil
 
 	fc2WeightsBytes, err := ser.SerializeCiphertext(fc2WeightsEnc)
 	if err != nil {
 		return fmt.Errorf("failed to serialize FC2 weights: %v", err)
 	}
+	fc2WeightsEnc = nil
 
 	fc2BiasBytes, err := ser.SerializeCiphertext(fc2BiasEnc)
 	if err != nil {
 		return fmt.Errorf("failed to serialize FC2 bias: %v", err)
 	}
+	fc2BiasEnc = nil
 
 	pkBytes, err := ser.SerializePublicKey(d.pk)
 	if err != nil {
@@ -254,6 +265,8 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		RotationKeys:       allRtkBytes,
 		RequestStartTime:   time.Now().UnixNano(),
 	})
+
+	runtime.GC()
 
 	return err
 }

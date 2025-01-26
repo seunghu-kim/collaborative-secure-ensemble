@@ -2,8 +2,12 @@ package server
 
 import (
 	"context"
+	"encoding/gob"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"sync"
 	"time"
@@ -35,7 +39,7 @@ type CSPServer struct {
 	encryptor *mkckks.Encryptor
 
 	timing          CSPTiming
-	encryptedModels map[string]*common.EncryptedModel
+	encryptedModels map[string]*common.EncryptedModel // cache
 
 	pkSet  *mkrlwe.PublicKeySet
 	rlkSet *mkrlwe.RelinearizationKeySet
@@ -43,9 +47,30 @@ type CSPServer struct {
 
 	dataOwnerClients map[string]pb.DataOwnerServiceClient
 	dataOwnerConns   map[string]*grpc.ClientConn
+
+	storageDir string
+}
+
+type ownerKeySet struct {
+	pkSet  *mkrlwe.PublicKeySet
+	rlkSet *mkrlwe.RelinearizationKeySet
+	rtkSet *mkrlwe.RotationKeySet
+}
+
+func newOwnerKeySet(params mkckks.Parameters) *ownerKeySet {
+	return &ownerKeySet{
+		pkSet:  mkrlwe.NewPublicKeyKeySet(),
+		rlkSet: mkrlwe.NewRelinearizationKeySet(params.Parameters),
+		rtkSet: mkrlwe.NewRotationKeySet(),
+	}
 }
 
 func NewCSPServer(params mkckks.Parameters) *CSPServer {
+	storageDir := "csp_disk"
+	if err := os.MkdirAll(storageDir, 0755); err != nil {
+		panic(fmt.Sprintf("Failed to create storage directory: %v", err))
+	}
+
 	return &CSPServer{
 		mkParams:         params,
 		evaluator:        mkckks.NewEvaluator(params),
@@ -56,6 +81,7 @@ func NewCSPServer(params mkckks.Parameters) *CSPServer {
 		rtkSet:           mkrlwe.NewRotationKeySet(),
 		dataOwnerClients: make(map[string]pb.DataOwnerServiceClient),
 		dataOwnerConns:   make(map[string]*grpc.ClientConn),
+		storageDir:       storageDir,
 	}
 }
 
@@ -103,7 +129,6 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 	transferLatency := time.Duration(time.Now().UnixNano() - req.RequestStartTime)
 	s.timing.DataOwnerTransferTime = transferLatency
 
-	// Deserialize Conv1 weights
 	var conv1Weights [6]*mkckks.Ciphertext
 	for i := 0; i < 6; i++ {
 		ct, err := ser.DeserializeCiphertext(req.Conv1Weights[i], s.mkParams)
@@ -118,7 +143,6 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 		return nil, fmt.Errorf("failed to deserialize Conv1 bias: %v", err)
 	}
 
-	// Deserialize Conv2 weights
 	var conv2Weights [64]*mkckks.Ciphertext
 	for i := 0; i < 64; i++ {
 		ct, err := ser.DeserializeCiphertext(req.Conv2Weights[i], s.mkParams)
@@ -133,7 +157,6 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 		return nil, fmt.Errorf("failed to deserialize Conv2 bias: %v", err)
 	}
 
-	// Deserialize FC1 weights
 	var fc1Weights [16]*mkckks.Ciphertext
 	for i := 0; i < 16; i++ {
 		ct, err := ser.DeserializeCiphertext(req.Fc1Weights[i], s.mkParams)
@@ -172,7 +195,7 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 		}
 	}
 
-	s.encryptedModels[req.OwnerId] = &common.EncryptedModel{
+	model := &common.EncryptedModel{
 		Conv1Weights: conv1Weights,
 		Conv1Bias:    conv1Bias,
 		Conv2Weights: conv2Weights,
@@ -181,6 +204,14 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 		FC1Bias:      fc1Bias,
 		FC2Weights:   fc2Weights,
 		FC2Bias:      fc2Bias,
+	}
+
+	if err := s.saveModelToDisk(req.OwnerId, model); err != nil {
+		return nil, fmt.Errorf("failed to save model to disk: %v", err)
+	}
+
+	if err := s.saveKeysToDisk(req.OwnerId, req.PublicKey, req.RelinearizationKey, req.RotationKeys); err != nil {
+		return nil, fmt.Errorf("failed to save keys to disk: %v", err)
 	}
 
 	return &pb.EnrollModelResponse{
@@ -196,16 +227,23 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	transferLatency := time.Duration(time.Now().UnixNano() - req.RequestStartTime)
 	s.timing.ClientTransferStats.AddSample(transferLatency)
 
-	if err := ser.AddPublicKeyFromBytes(s.pkSet, req.PublicKey, s.mkParams.Parameters); err != nil {
+	clientKeys := newOwnerKeySet(s.mkParams)
+	defer func() {
+		clientKeys.pkSet = nil
+		clientKeys.rlkSet = nil
+		clientKeys.rtkSet = nil
+	}()
+
+	if err := ser.AddPublicKeyFromBytes(clientKeys.pkSet, req.PublicKey, s.mkParams.Parameters); err != nil {
 		return nil, fmt.Errorf("failed to add client public key: %v", err)
 	}
 
-	if err := ser.AddRelinKeyFromBytes(s.rlkSet, req.RelinearizationKey, s.mkParams.Parameters); err != nil {
+	if err := ser.AddRelinKeyFromBytes(clientKeys.rlkSet, req.RelinearizationKey, s.mkParams.Parameters); err != nil {
 		return nil, fmt.Errorf("failed to add client relinearization key: %v", err)
 	}
 
 	for _, rtkBytes := range req.RotationKeys {
-		if err := ser.AddRotationKeyFromBytes(s.rtkSet, rtkBytes, s.mkParams.Parameters); err != nil {
+		if err := ser.AddRotationKeyFromBytes(clientKeys.rtkSet, rtkBytes, s.mkParams.Parameters); err != nil {
 			return nil, fmt.Errorf("failed to add client rotation key: %v", err)
 		}
 	}
@@ -222,11 +260,60 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	computeStart := time.Now()
 	inferenceStart := time.Now()
 
-	predictions := make([]*mkckks.Ciphertext, 0, len(s.encryptedModels))
-	for _, model := range s.encryptedModels {
-		result := s.performInference(encInput, model)
-		predictions = append(predictions, result)
+	ownerIDs := make([]string, 0, len(s.dataOwnerClients))
+	for ownerID := range s.dataOwnerClients {
+		ownerIDs = append(ownerIDs, ownerID)
 	}
+	sort.Strings(ownerIDs)
+
+	var predictions []*mkckks.Ciphertext
+	for _, ownerID := range ownerIDs {
+		ownerKeys := newOwnerKeySet(s.mkParams)
+
+		// Copy client keys
+		if clientPK := clientKeys.pkSet.GetPublicKey("client"); clientPK != nil {
+			ownerKeys.pkSet.AddPublicKey(clientPK)
+		}
+		ownerKeys.rlkSet = clientKeys.rlkSet
+		ownerKeys.rtkSet = clientKeys.rtkSet
+
+		model, err := s.loadModelFromDisk(ownerID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load model for owner %s: %v", ownerID, err)
+		}
+
+		keys, err := s.loadKeysFromDisk(ownerID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to load keys for owner %s: %v", ownerID, err)
+		}
+
+		if err := ser.AddPublicKeyFromBytes(ownerKeys.pkSet, keys.PublicKey, s.mkParams.Parameters); err != nil {
+			return nil, fmt.Errorf("failed to add owner public key: %v", err)
+		}
+
+		if err := ser.AddRelinKeyFromBytes(ownerKeys.rlkSet, keys.RelinearizationKey, s.mkParams.Parameters); err != nil {
+			return nil, fmt.Errorf("failed to add owner relinearization key: %v", err)
+		}
+
+		for _, rtkBytes := range keys.RotationKeys {
+			if err := ser.AddRotationKeyFromBytes(ownerKeys.rtkSet, rtkBytes, s.mkParams.Parameters); err != nil {
+				return nil, fmt.Errorf("failed to add owner rotation key: %v", err)
+			}
+		}
+
+		result := s.performInferenceWithKeys(encInput, model, ownerKeys)
+		predictions = append(predictions, result)
+
+		model = nil
+		ownerKeys = nil
+		runtime.GC()
+	}
+
+	for i := range encInput {
+		encInput[i] = nil
+	}
+	runtime.GC()
+
 	s.timing.InferenceStats.AddSample(time.Since(inferenceStart))
 
 	ensembleStart := time.Now()
@@ -234,14 +321,14 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	s.timing.EnsembleStats.AddSample(time.Since(ensembleStart))
 	s.timing.TotalComputeStats.AddSample(time.Since(computeStart))
 
+	for i := range predictions {
+		predictions[i] = nil
+	}
+	predictions = nil
+	runtime.GC()
+
 	decryptionStart := time.Now().UnixNano()
 	ensembleDecrypted := ensembleResult.CopyNew()
-
-	ownerIDs := make([]string, 0, len(s.encryptedModels))
-	for ownerID := range s.encryptedModels {
-		ownerIDs = append(ownerIDs, ownerID)
-	}
-	sort.Strings(ownerIDs)
 
 	for _, ownerID := range ownerIDs {
 		resultBytes, err := ser.SerializeCiphertext(ensembleDecrypted)
@@ -270,6 +357,10 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		return nil, fmt.Errorf("failed to serialize results: %v", err)
 	}
 
+	ensembleResult = nil
+	ensembleDecrypted = nil
+	runtime.GC()
+
 	return &pb.InferenceResponse{
 		EncryptedResult:             resultBytes,
 		DecryptionProtocolStartTime: decryptionStart,
@@ -277,7 +368,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 }
 
 func (s *CSPServer) performInference(input [6]*mkckks.Ciphertext, model *common.EncryptedModel) *mkckks.Ciphertext {
-	// Existing inference logic from SVHN implementation
+
 	conv1Out, _ := conv1Operation(input, model.Conv1Weights, model.Conv1Bias, s.evaluator, s.rlkSet, s.rtkSet)
 	quad1Out := s.evaluator.MulRelinNew(conv1Out, conv1Out, s.rlkSet)
 
@@ -565,4 +656,196 @@ func encryptZero(params mkckks.Parameters, encryptor *mkckks.Encryptor, pkSet *m
 		zeroMsg.Value[i] = complex(0.0, 0)
 	}
 	return encryptor.EncryptMsgNew(zeroMsg, pkSet.GetPublicKey(id))
+}
+
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+////////////////////////////////////// Memory management ////////////////////////////////////////////
+/////////////////////////////////////////////////////////////////////////////////////////////////////
+
+func (s *CSPServer) saveModelToDisk(ownerID string, model *common.EncryptedModel) error {
+	storedModel := &common.StoredModel{
+		Conv1Weights: make([][]byte, 6),
+		Conv2Weights: make([][]byte, 64),
+		FC1Weights:   make([][]byte, 16),
+	}
+
+	for i := 0; i < 6; i++ {
+		bytes, err := ser.SerializeCiphertext(model.Conv1Weights[i])
+		if err != nil {
+			return fmt.Errorf("failed to serialize Conv1 weight %d: %v", i, err)
+		}
+		storedModel.Conv1Weights[i] = bytes
+	}
+
+	var err error
+	if storedModel.Conv1Bias, err = ser.SerializeCiphertext(model.Conv1Bias); err != nil {
+		return fmt.Errorf("failed to serialize Conv1 bias: %v", err)
+	}
+
+	for i := 0; i < 64; i++ {
+		bytes, err := ser.SerializeCiphertext(model.Conv2Weights[i])
+		if err != nil {
+			return fmt.Errorf("failed to serialize Conv2 weight %d: %v", i, err)
+		}
+		storedModel.Conv2Weights[i] = bytes
+	}
+
+	if storedModel.Conv2Bias, err = ser.SerializeCiphertext(model.Conv2Bias); err != nil {
+		return fmt.Errorf("failed to serialize Conv2 bias: %v", err)
+	}
+
+	for i := 0; i < 16; i++ {
+		bytes, err := ser.SerializeCiphertext(model.FC1Weights[i])
+		if err != nil {
+			return fmt.Errorf("failed to serialize FC1 weight %d: %v", i, err)
+		}
+		storedModel.FC1Weights[i] = bytes
+	}
+
+	if storedModel.FC1Bias, err = ser.SerializeCiphertext(model.FC1Bias); err != nil {
+		return fmt.Errorf("failed to serialize FC1 bias: %v", err)
+	}
+
+	if storedModel.FC2Weights, err = ser.SerializeCiphertext(model.FC2Weights); err != nil {
+		return fmt.Errorf("failed to serialize FC2 weights: %v", err)
+	}
+
+	if storedModel.FC2Bias, err = ser.SerializeCiphertext(model.FC2Bias); err != nil {
+		return fmt.Errorf("failed to serialize FC2 bias: %v", err)
+	}
+
+	modelPath := filepath.Join(s.storageDir, fmt.Sprintf("%s_model.gob", ownerID))
+	file, err := os.Create(modelPath)
+	if err != nil {
+		return fmt.Errorf("failed to create model file: %v", err)
+	}
+	defer file.Close()
+
+	encoder := gob.NewEncoder(file)
+	if err := encoder.Encode(storedModel); err != nil {
+		return fmt.Errorf("failed to encode model: %v", err)
+	}
+
+	return nil
+}
+
+func (s *CSPServer) loadModelFromDisk(ownerID string) (*common.EncryptedModel, error) {
+	modelPath := filepath.Join(s.storageDir, fmt.Sprintf("%s_model.gob", ownerID))
+	file, err := os.Open(modelPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open model file: %v", err)
+	}
+	defer file.Close()
+
+	var storedModel common.StoredModel
+	decoder := gob.NewDecoder(file)
+	if err := decoder.Decode(&storedModel); err != nil {
+		return nil, fmt.Errorf("failed to decode model: %v", err)
+	}
+
+	model := &common.EncryptedModel{
+		Conv1Weights: [6]*mkckks.Ciphertext{},
+		Conv2Weights: [64]*mkckks.Ciphertext{},
+		FC1Weights:   [16]*mkckks.Ciphertext{},
+	}
+
+	for i := 0; i < 6; i++ {
+		ct, err := ser.DeserializeCiphertext(storedModel.Conv1Weights[i], s.mkParams)
+		if err != nil {
+			return nil, fmt.Errorf("failed to deserialize Conv1 weight %d: %v", i, err)
+		}
+		model.Conv1Weights[i] = ct
+	}
+
+	if model.Conv1Bias, err = ser.DeserializeCiphertext(storedModel.Conv1Bias, s.mkParams); err != nil {
+		return nil, fmt.Errorf("failed to deserialize Conv1 bias: %v", err)
+	}
+
+	for i := 0; i < 64; i++ {
+		ct, err := ser.DeserializeCiphertext(storedModel.Conv2Weights[i], s.mkParams)
+		if err != nil {
+			return nil, fmt.Errorf("failed to deserialize Conv2 weight %d: %v", i, err)
+		}
+		model.Conv2Weights[i] = ct
+	}
+
+	if model.Conv2Bias, err = ser.DeserializeCiphertext(storedModel.Conv2Bias, s.mkParams); err != nil {
+		return nil, fmt.Errorf("failed to deserialize Conv2 bias: %v", err)
+	}
+
+	for i := 0; i < 16; i++ {
+		ct, err := ser.DeserializeCiphertext(storedModel.FC1Weights[i], s.mkParams)
+		if err != nil {
+			return nil, fmt.Errorf("failed to deserialize FC1 weight %d: %v", i, err)
+		}
+		model.FC1Weights[i] = ct
+	}
+
+	if model.FC1Bias, err = ser.DeserializeCiphertext(storedModel.FC1Bias, s.mkParams); err != nil {
+		return nil, fmt.Errorf("failed to deserialize FC1 bias: %v", err)
+	}
+
+	if model.FC2Weights, err = ser.DeserializeCiphertext(storedModel.FC2Weights, s.mkParams); err != nil {
+		return nil, fmt.Errorf("failed to deserialize FC2 weights: %v", err)
+	}
+
+	if model.FC2Bias, err = ser.DeserializeCiphertext(storedModel.FC2Bias, s.mkParams); err != nil {
+		return nil, fmt.Errorf("failed to deserialize FC2 bias: %v", err)
+	}
+
+	return model, nil
+}
+
+func (s *CSPServer) saveKeysToDisk(ownerID string, pk []byte, rlk []byte, rtks [][]byte) error {
+	keys := &common.StoredKeys{
+		PublicKey:          pk,
+		RelinearizationKey: rlk,
+		RotationKeys:       rtks,
+	}
+
+	keysPath := filepath.Join(s.storageDir, fmt.Sprintf("%s_keys.gob", ownerID))
+	file, err := os.Create(keysPath)
+	if err != nil {
+		return fmt.Errorf("failed to create keys file: %v", err)
+	}
+	defer file.Close()
+
+	encoder := gob.NewEncoder(file)
+	if err := encoder.Encode(keys); err != nil {
+		return fmt.Errorf("failed to encode keys: %v", err)
+	}
+
+	return nil
+}
+
+func (s *CSPServer) loadKeysFromDisk(ownerID string) (*common.StoredKeys, error) {
+	keysPath := filepath.Join(s.storageDir, fmt.Sprintf("%s_keys.gob", ownerID))
+	file, err := os.Open(keysPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open keys file: %v", err)
+	}
+	defer file.Close()
+
+	var keys common.StoredKeys
+	decoder := gob.NewDecoder(file)
+	if err := decoder.Decode(&keys); err != nil {
+		return nil, fmt.Errorf("failed to decode keys: %v", err)
+	}
+
+	return &keys, nil
+}
+
+func (s *CSPServer) performInferenceWithKeys(input [6]*mkckks.Ciphertext, model *common.EncryptedModel, keys *ownerKeySet) *mkckks.Ciphertext {
+	conv1Out, _ := conv1Operation(input, model.Conv1Weights, model.Conv1Bias, s.evaluator, keys.rlkSet, keys.rtkSet)
+	quad1Out := s.evaluator.MulRelinNew(conv1Out, conv1Out, keys.rlkSet)
+
+	conv2Out, _ := conv2Operation(quad1Out, model.Conv2Weights, model.Conv2Bias, s.evaluator, s.encryptor, keys.pkSet, keys.rlkSet, keys.rtkSet, s.mkParams)
+	quad2Out := s.evaluator.MulRelinNew(conv2Out, conv2Out, keys.rlkSet)
+
+	fc1Out, _ := fc1Operation(quad2Out, model.FC1Weights, model.FC1Bias, s.evaluator, s.encryptor, keys.pkSet, keys.rlkSet, keys.rtkSet, s.mkParams)
+	fc1Activated := s.evaluator.MulRelinNew(fc1Out, fc1Out, keys.rlkSet)
+
+	result, _ := fc2Operation(fc1Activated, model.FC2Weights, model.FC2Bias, s.evaluator, s.encryptor, keys.rlkSet, keys.rtkSet, s.mkParams)
+
+	return result
 }
