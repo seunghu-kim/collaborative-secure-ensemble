@@ -15,13 +15,13 @@ func createExperimentConfigs() []ExperimentConfig {
 		// {NumDataOwners: 2, NumTestSamples: 100, Distribution: "dirichlet0.5"},
 		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "balanced"},
 		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.1"},
-		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.5"},
+		{NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.5"},
 		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "balanced"},
 		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.5"},
 		// {NumDataOwners: 20, NumTestSamples: 100, Distribution: "balanced"},
 		// {NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.1"},
-		{NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.5"},
+		// {NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.5"},
 	}
 }
 

@@ -7,19 +7,19 @@ Distribution: dirichlet0.1
 Accuracy: 84.00%
 
 === Client Times ===
-Key Generation: 921.149500 ± 0.000000 ms
-Data Encryption: 5.234400 ± 1.131356 ms
-Final Decryption: 9.009814 ± 2.881131 ms
-Total Decryption: 128.362040 ± 37.648906 ms
+Key Generation: 709.398500 ± 0.000000 ms
+Data Encryption: 4.542946 ± 0.055301 ms
+Final Decryption: 7.571912 ± 0.092918 ms
+Total Decryption: 52.728790 ± 2.253226 ms
 
 === Data Owner Times ===
-Key Generation: 723.405792 ± 0.000000 ms
-Model Encryption: 67.404667 ± 0.000000 ms
+Key Generation: 750.776542 ± 0.000000 ms
+Model Encryption: 58.518833 ± 0.000000 ms
 Partial Decryption: 0.000000 ± 0.000000 ms
 
 === CSP Times ===
-Inference Time: 22946.931739 ± 684.382451 ms
-Ensemble Time: 3.373483 ± 2.757748 ms
-Total Compute Time: 22950.309684 ± 685.262544 ms
-Client Transfer Latency: 920.157490 ± 321.351121 ms
-Data Owner Transfer Time: 950.319000 ms
+Inference Time: 21317.528352 ± 27.271653 ms
+Ensemble Time: 0.700029 ± 0.031226 ms
+Total Compute Time: 21318.229612 ± 27.293251 ms
+Client Transfer Latency: 289.168060 ± 11.834249 ms
+Data Owner Transfer Time: 441.413000 ms

@@ -189,8 +189,6 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 	}
 	fmt.Printf("✓ All %d Data Owners created and started successfully\n", config.NumDataOwners)
 
-	fmt.Printf("✓ All %d Data Owners created and started successfully\n", config.NumDataOwners)
-
 	fmt.Println("\n[Step 3] Loading and enrolling models...")
 	for i := 0; i < config.NumDataOwners; i++ {
 		modelPath := getModelPath(config, i)
