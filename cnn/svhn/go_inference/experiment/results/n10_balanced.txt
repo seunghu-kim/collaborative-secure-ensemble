@@ -1,0 +1,20 @@
+=== Experiment Configuration ===
+Number of Data Owners: 10
+Number of Test Samples: 10
+Distribution: balanced
+
+=== Accuracy Results ===
+Accuracy: 90.00%
+
+=== Client Times ===
+Key Generation: 5721.14 ± 0.00 ms
+Data Encryption: 454.25 ± 16.20 ms
+Final Decryption: 147.67 ± 5.09 ms
+Total Decryption: 1383.34 ± 183.02 ms
+
+=== CSP Times ===
+Inference Time: 911643.74 ± 2361.30 ms
+Ensemble Time: 27.58 ± 7.96 ms
+Total Compute Time: 911671.32 ± 2361.55 ms
+Client Transfer Latency: 5495.24 ± 317.16 ms
+Data Owner Transfer Latency: 7217.56 ms
