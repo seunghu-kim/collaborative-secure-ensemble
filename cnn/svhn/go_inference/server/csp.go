@@ -266,11 +266,45 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	}
 	sort.Strings(ownerIDs)
 
-	var predictions []*mkckks.Ciphertext
-	for _, ownerID := range ownerIDs {
-		ownerKeys := newOwnerKeySet(s.mkParams)
+	firstOwnerID := ownerIDs[0]
+	ownerKeys := newOwnerKeySet(s.mkParams)
+	if clientPK := clientKeys.pkSet.GetPublicKey("client"); clientPK != nil {
+		ownerKeys.pkSet.AddPublicKey(clientPK)
+	}
+	ownerKeys.rlkSet = clientKeys.rlkSet
+	ownerKeys.rtkSet = clientKeys.rtkSet
 
-		// Copy client keys
+	model, err := s.loadModelFromDisk(firstOwnerID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load model for owner %s: %v", firstOwnerID, err)
+	}
+
+	keys, err := s.loadKeysFromDisk(firstOwnerID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load keys for owner %s: %v", firstOwnerID, err)
+	}
+
+	if err := ser.AddPublicKeyFromBytes(ownerKeys.pkSet, keys.PublicKey, s.mkParams.Parameters); err != nil {
+		return nil, fmt.Errorf("failed to add owner public key: %v", err)
+	}
+
+	if err := ser.AddRelinKeyFromBytes(ownerKeys.rlkSet, keys.RelinearizationKey, s.mkParams.Parameters); err != nil {
+		return nil, fmt.Errorf("failed to add owner relinearization key: %v", err)
+	}
+
+	for _, rtkBytes := range keys.RotationKeys {
+		if err := ser.AddRotationKeyFromBytes(ownerKeys.rtkSet, rtkBytes, s.mkParams.Parameters); err != nil {
+			return nil, fmt.Errorf("failed to add owner rotation key: %v", err)
+		}
+	}
+
+	ensembleResult := s.performInferenceWithKeys(encInput, model, ownerKeys)
+	model = nil
+	ownerKeys = nil
+	runtime.GC()
+
+	for _, ownerID := range ownerIDs[1:] {
+		ownerKeys = newOwnerKeySet(s.mkParams)
 		if clientPK := clientKeys.pkSet.GetPublicKey("client"); clientPK != nil {
 			ownerKeys.pkSet.AddPublicKey(clientPK)
 		}
@@ -302,8 +336,9 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		}
 
 		result := s.performInferenceWithKeys(encInput, model, ownerKeys)
-		predictions = append(predictions, result)
+		ensembleResult = s.evaluator.AddNew(ensembleResult, result)
 
+		result = nil
 		model = nil
 		ownerKeys = nil
 		runtime.GC()
@@ -315,20 +350,12 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	runtime.GC()
 
 	s.timing.InferenceStats.AddSample(time.Since(inferenceStart))
-
-	ensembleStart := time.Now()
-	ensembleResult := s.performEnsemble(predictions)
-	s.timing.EnsembleStats.AddSample(time.Since(ensembleStart))
 	s.timing.TotalComputeStats.AddSample(time.Since(computeStart))
-
-	for i := range predictions {
-		predictions[i] = nil
-	}
-	predictions = nil
-	runtime.GC()
 
 	decryptionStart := time.Now().UnixNano()
 	ensembleDecrypted := ensembleResult.CopyNew()
+	ensembleResult = nil
+	runtime.GC()
 
 	for _, ownerID := range ownerIDs {
 		resultBytes, err := ser.SerializeCiphertext(ensembleDecrypted)
@@ -350,6 +377,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 			return nil, fmt.Errorf("failed to deserialize partial decryption: %v", err)
 		}
 		ensembleDecrypted.Value = partialDec.Value
+		partialDec = nil
 	}
 
 	resultBytes, err := ser.SerializeCiphertext(ensembleDecrypted)
@@ -357,7 +385,6 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		return nil, fmt.Errorf("failed to serialize results: %v", err)
 	}
 
-	ensembleResult = nil
 	ensembleDecrypted = nil
 	runtime.GC()
 
@@ -365,30 +392,6 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		EncryptedResult:             resultBytes,
 		DecryptionProtocolStartTime: decryptionStart,
 	}, nil
-}
-
-func (s *CSPServer) performInference(input [6]*mkckks.Ciphertext, model *common.EncryptedModel) *mkckks.Ciphertext {
-
-	conv1Out, _ := conv1Operation(input, model.Conv1Weights, model.Conv1Bias, s.evaluator, s.rlkSet, s.rtkSet)
-	quad1Out := s.evaluator.MulRelinNew(conv1Out, conv1Out, s.rlkSet)
-
-	conv2Out, _ := conv2Operation(quad1Out, model.Conv2Weights, model.Conv2Bias, s.evaluator, s.encryptor, s.pkSet, s.rlkSet, s.rtkSet, s.mkParams)
-	quad2Out := s.evaluator.MulRelinNew(conv2Out, conv2Out, s.rlkSet)
-
-	fc1Out, _ := fc1Operation(quad2Out, model.FC1Weights, model.FC1Bias, s.evaluator, s.encryptor, s.pkSet, s.rlkSet, s.rtkSet, s.mkParams)
-	fc1Activated := s.evaluator.MulRelinNew(fc1Out, fc1Out, s.rlkSet)
-
-	result, _ := fc2Operation(fc1Activated, model.FC2Weights, model.FC2Bias, s.evaluator, s.encryptor, s.rlkSet, s.rtkSet, s.mkParams)
-
-	return result
-}
-
-func (s *CSPServer) performEnsemble(predictions []*mkckks.Ciphertext) *mkckks.Ciphertext {
-	result := predictions[0]
-	for i := 1; i < len(predictions); i++ {
-		result = s.evaluator.AddNew(result, predictions[i])
-	}
-	return result
 }
 
 func (s *CSPServer) ConnectToDataOwner(ownerID string, address string) error {
