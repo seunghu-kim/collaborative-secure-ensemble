@@ -1,0 +1,31 @@
+=== FMNIST Dropout Experiment Results ===
+Number of Data Owners: 20
+Dropout Rate: 0.3
+Distribution: balanced
+Number of Test Samples: 100
+Number of Trials: 1
+
+=== Overall Results ===
+Mean Accuracy: 88.00%
+StdDev Accuracy: 0.00%
+
+=== Trial 1 ===
+Accuracy: 88.00%
+=== Client Times ===
+Key Generation: 942.287084 ± 0.000000 ms
+Data Encryption: 6.178497 ± 2.658847 ms
+Final Decryption: 11.271011 ± 6.788602 ms
+Total Decryption: 271.167630 ± 54.332490 ms
+
+=== Data Owner Times ===
+Key Generation: 748.049416 ± 0.000000 ms
+Model Encryption: 68.455834 ± 0.000000 ms
+Partial Decryption: 0.000000 ± 0.000000 ms
+
+=== CSP Times ===
+Inference Time: 33227.785884 ± 737.544577 ms
+Ensemble Time: 8.421833 ± 7.560405 ms
+Total Compute Time: 33236.215920 ± 736.652359 ms
+Client Transfer Latency: 1163.205210 ± 120.396495 ms
+Data Owner Transfer Time: 2212.456000 ms
+

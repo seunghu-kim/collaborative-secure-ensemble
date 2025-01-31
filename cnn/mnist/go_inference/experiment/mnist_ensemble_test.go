@@ -9,7 +9,7 @@ import (
 // we should test one by one
 func TestMNISTEnsemble(t *testing.T) {
 	configs := []ExperimentConfig{
-		// {NumDataOwners: 1, NumTestSamples: 100, Distribution: ""},
+		{NumDataOwners: 1, NumTestSamples: 1, Distribution: ""},
 		// {NumDataOwners: 2, NumTestSamples: 100, Distribution: "balanced"},
 		// {NumDataOwners: 2, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 2, NumTestSamples: 100, Distribution: "dirichlet0.5"},
@@ -19,8 +19,8 @@ func TestMNISTEnsemble(t *testing.T) {
 		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "balanced"},
 		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.5"},
-		{NumDataOwners: 20, NumTestSamples: 100, Distribution: "balanced"},
-		{NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.1"},
+		// {NumDataOwners: 20, NumTestSamples: 100, Distribution: "balanced"},
+		// {NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.5"},
 	}
 

@@ -103,6 +103,16 @@ func saveResults(config ExperimentConfig, results ExperimentResults) error {
 		float64(results.Timing.TotalDecryptionStats.Mean)/float64(time.Millisecond),
 		float64(results.Timing.TotalDecryptionStats.StdDev)/float64(time.Millisecond))
 
+	fmt.Fprintf(file, "=== Data Owner Times ===\n")
+	fmt.Fprintf(file, "Key Generation: %.6f ± %.6f ms\n",
+		float64(results.Timing.DataOwnerKeyGenStats.Mean)/float64(time.Millisecond),
+		float64(results.Timing.DataOwnerKeyGenStats.StdDev)/float64(time.Millisecond))
+	fmt.Fprintf(file, "Model Encryption: %.6f ± %.6f ms\n",
+		float64(results.Timing.ModelEncryptionStats.Mean)/float64(time.Millisecond),
+		float64(results.Timing.ModelEncryptionStats.StdDev)/float64(time.Millisecond))
+	fmt.Fprintf(file, "Partial Decryption: %.6f ms\n\n",
+		float64(results.Timing.PartialDecryptionTime)/float64(time.Millisecond))
+
 	fmt.Fprintf(file, "=== CSP Times ===\n")
 	fmt.Fprintf(file, "Inference Time: %.2f ± %.2f ms\n",
 		float64(results.Timing.InferenceStats.Mean)/float64(time.Millisecond),
@@ -230,7 +240,7 @@ func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
 	}
 
 	for i := 0; i < config.NumTestSamples; i++ {
-		if i%1 == 0 {
+		if i%10 == 0 {
 			fmt.Printf("Processing test sample %d/%d\n", i+1, config.NumTestSamples)
 		}
 

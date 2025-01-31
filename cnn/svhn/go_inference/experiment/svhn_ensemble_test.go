@@ -13,19 +13,16 @@ func TestSVHNEnsemble(t *testing.T) {
 	fmt.Printf("Process ID: %d\n", os.Getpid())
 
 	configs := []ExperimentConfig{
-		// {NumDataOwners: 1, NumTestSamples: 10, Distribution: ""},
-		// {NumDataOwners: 2, NumTestSamples: 10, Distribution: "balanced"},
-		// {NumDataOwners: 2, NumTestSamples: 10, Distribution: "dirichlet0.1"},
-		// {NumDataOwners: 2, NumTestSamples: 10, Distribution: "dirichlet0.5"},
-		// {NumDataOwners: 5, NumTestSamples: 10, Distribution: "balanced"},
+		{NumDataOwners: 1, NumTestSamples: 1, Distribution: ""},
+		// {NumDataOwners: 2, NumTestSamples: 100, Distribution: "balanced"},
+		// {NumDataOwners: 2, NumTestSamples: 100, Distribution: "dirichlet0.1"},
+		// {NumDataOwners: 2, NumTestSamples: 100, Distribution: "dirichlet0.5"},
+		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "balanced"},
 		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.5"},
-		{NumDataOwners: 10, NumTestSamples: 3, Distribution: "balanced"},
+		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "balanced"},
 		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.5"},
-		// {NumDataOwners: 20, NumTestSamples: 10, Distribution: "balanced"},
-		// {NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.1"},
-		// {NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.5"},
 	}
 
 	for i, config := range configs {

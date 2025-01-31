@@ -38,9 +38,9 @@ func TestSVHNDropout(t *testing.T) {
 	// dropoutRates := []float64{0.1, 0.3}
 	// distributions := []string{"balanced", "dirichlet0.1", "dirichlet0.5"}
 
-	partyCounts := []int{20}
-	dropoutRates := []float64{0.1}
-	distributions := []string{"balanced"}
+	partyCounts := []int{10}
+	dropoutRates := []float64{0.3}
+	distributions := []string{"dirichlet0.5"}
 
 	for _, n := range partyCounts {
 		for _, f := range dropoutRates {
