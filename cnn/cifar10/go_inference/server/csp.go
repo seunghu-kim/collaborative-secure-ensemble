@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"cnn/svhn/go_inference/common"
-	pb "cnn/svhn/go_inference/proto"
+	"cnn/cifar10/go_inference/common"
+	pb "cnn/cifar10/go_inference/proto"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/oksuman/snu-mghe/mkckks"

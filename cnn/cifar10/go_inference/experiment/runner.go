@@ -1,5 +1,5 @@
 // experiment/runner.go
-package svhn_ensemble
+package cifar10_ensemble
 
 import (
 	"encoding/json"
@@ -9,10 +9,10 @@ import (
 	"runtime"
 	"time"
 
-	"cnn/svhn/go_inference/client"
-	"cnn/svhn/go_inference/common"
-	"cnn/svhn/go_inference/dataowner"
-	"cnn/svhn/go_inference/server"
+	"cnn/cifar10/go_inference/client"
+	"cnn/cifar10/go_inference/common"
+	"cnn/cifar10/go_inference/dataowner"
+	"cnn/cifar10/go_inference/server"
 
 	"github.com/ldsec/lattigo/v2/ckks"
 	"github.com/ldsec/lattigo/v2/rlwe"
@@ -133,7 +133,7 @@ func saveResults(config ExperimentConfig, results ExperimentResults) error {
 }
 
 func RunExperiment(config ExperimentConfig) (ExperimentResults, error) {
-	fmt.Printf("\n=== Starting SVHN Ensemble Experiment ===\n")
+	fmt.Printf("\n=== Starting Cifar10 Ensemble Experiment ===\n")
 	fmt.Printf("Configuration: %d data owners, %d test samples, distribution: %s\n",
 		config.NumDataOwners, config.NumTestSamples, config.Distribution)
 
