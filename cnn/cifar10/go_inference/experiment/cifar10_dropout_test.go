@@ -38,9 +38,9 @@ func TestCIFAR10Dropout(t *testing.T) {
 	// dropoutRates := []float64{0.1, 0.3}
 	// distributions := []string{"balanced", "dirichlet0.1", "dirichlet0.5"}
 
-	partyCounts := []int{20}
-	dropoutRates := []float64{0.1}
-	distributions := []string{"balanced"}
+	partyCounts := []int{10}
+	dropoutRates := []float64{0.3}
+	distributions := []string{"dirichlet0.5"}
 
 	for _, n := range partyCounts {
 		for _, f := range dropoutRates {
@@ -67,7 +67,7 @@ func TestCIFAR10Dropout(t *testing.T) {
 func runDropoutExperiment(t *testing.T, config DropoutExperimentConfig) {
 	printMemStats()
 
-	fmt.Printf("\n=== Starting CIFAR-10 Dropout Experiment ===\n")
+	fmt.Printf("\n=== Starting CIFAR10 Dropout Experiment ===\n")
 	fmt.Printf("Configuration: %d data owners, dropout rate %.1f, distribution: %s\n",
 		config.BaseConfig.NumDataOwners, config.DropoutRate, config.BaseConfig.Distribution)
 	fmt.Printf("Number of trials: %d\n", config.NumTrials)
@@ -297,7 +297,7 @@ func writeDropoutResultsToFile(config DropoutExperimentConfig, results DropoutEx
 	filepath := filepath.Join(resultsDir, filename)
 
 	output := fmt.Sprintf(`
-=== CIFAR-10 Dropout Experiment Results ===
+=== CIFAR10 Dropout Experiment Results ===
 Number of Data Owners: %d
 Dropout Rate: %.1f
 Distribution: %s

@@ -1,0 +1,26 @@
+Dataset distribution for balanced:
+
+Split 1:
+Class 0: 2519
+Class 1: 2497
+Class 2: 2532
+Class 3: 2488
+Class 4: 2470
+Class 5: 2538
+Class 6: 2426
+Class 7: 2513
+Class 8: 2510
+Class 9: 2507
+
+Split 2:
+Class 0: 2481
+Class 1: 2503
+Class 2: 2468
+Class 3: 2512
+Class 4: 2530
+Class 5: 2462
+Class 6: 2574
+Class 7: 2487
+Class 8: 2490
+Class 9: 2493
+

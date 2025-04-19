@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -185,7 +186,9 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 			return nil, fmt.Errorf("failed to serialize encrypted input: %v", err)
 		}
 		encInputBytes[i] = bytes
+		encInput[i] = nil
 	}
+	runtime.GC()
 
 	resp, err := c.cspClient.RequestInference(context.Background(), &pb.InferenceRequest{
 		ClientId:           c.clientID,
@@ -212,11 +215,16 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	result := c.decryptor.Decrypt(encResult, skSet)
 	c.timing.DecryptionStats.AddSample(time.Since(decryptStart))
 
+	encResult = nil
+	skSet = nil
+	runtime.GC()
+
 	scores := make([]float64, 10)
 	for i := 0; i < 5; i++ {
 		scores[i*2] = real(result.Value[i*4096])
 		scores[i*2+1] = real(result.Value[i*4096+1])
 	}
+
 	return scores, nil
 }
 

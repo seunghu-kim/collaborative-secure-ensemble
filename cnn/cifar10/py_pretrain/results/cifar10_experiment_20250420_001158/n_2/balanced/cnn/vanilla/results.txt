@@ -1,0 +1,12 @@
+Individual Model Accuracies:
+Model 1:
+  Test Accuracy: 59.43%
+  Fixed Test Accuracy: 63.00%
+Model 2:
+  Test Accuracy: 59.71%
+  Fixed Test Accuracy: 61.00%
+
+Mean Test Accuracy: 59.57%
+Mean Fixed Test Accuracy: 62.00%
+Ensemble Test Accuracy: 62.52%
+Ensemble Fixed Test Accuracy: 67.00%
