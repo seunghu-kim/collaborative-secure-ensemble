@@ -4,7 +4,7 @@ secure ensemble on locally trained model
 ## Setup
 1. Clone the repository with submodules:
 ```bash
-git clone --recursive https://github.com/oksuman/secure-ensemble.git
+git clone --recursive https://github.com/oksuman/collaborative-secure-ensemble.git
 ```
 
 2. Download dependencies:
