@@ -1,9 +1,8 @@
-import torch
 import torch.nn as nn
 
 class QuadraticActivation(nn.Module):
     def forward(self, x):
-        return x ** 2  # 매우 단순한 이차 함수
+        return x ** 2
 
 class TinyCNN(nn.Module):
     def __init__(self):
@@ -23,5 +22,4 @@ class TinyCNN(nn.Module):
     def forward(self, x):
         x = self.features(x)
         x = x.view(x.size(0), -1)
-        x = self.classifier(x)
-        return x
+        return self.classifier(x)

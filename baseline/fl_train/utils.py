@@ -1,21 +1,29 @@
-from torchvision import datasets, transforms
-from torch.utils.data import DataLoader, Subset
-import numpy as np
+import os
+import torch
+from torchvision.datasets import SVHN
+from torchvision import transforms
+from torch.utils.data import DataLoader
 
-def load_svhn_data(n_clients):
-    transform = transforms.Compose([
-        transforms.Resize((32, 32)),
-        transforms.ToTensor()
-    ])
-    train_dataset = datasets.SVHN(root="./data", split='train', download=True, transform=transform)
-    data_len = len(train_dataset)
-    indices = np.arange(data_len)
-    np.random.shuffle(indices)
-    partition_size = data_len // n_clients
-    client_loaders = []
-    for i in range(n_clients):
-        subset_indices = indices[i * partition_size:(i + 1) * partition_size]
-        subset = Subset(train_dataset, subset_indices)
-        loader = DataLoader(subset, batch_size=64, shuffle=True)
-        client_loaders.append(loader)
-    return client_loaders
+def test_global_model(model, device):
+    testset = SVHN(root="./data", split="test", download=True, transform=transforms.ToTensor())
+    testloader = DataLoader(testset, batch_size=64)
+    model.eval()
+    correct, total = 0, 0
+    with torch.no_grad():
+        for x, y in testloader:
+            x, y = x.to(device), y.to(device)
+            outputs = model(x)
+            correct += (outputs.argmax(1) == y).sum().item()
+            total += y.size(0)
+    return correct / total
+
+def save_experiment_results(n_clients, history, test_acc, client_class_counts):
+    result_dir = "results"
+    os.makedirs(result_dir, exist_ok=True)
+    filename = os.path.join(result_dir, f"clients_{n_clients}_summary.txt")
+    with open(filename, "w") as f:
+        f.write(f"Number of Clients: {n_clients}\n")
+        f.write(f"Test Accuracy: {test_acc:.4f}\n\n")
+        f.write("Client Data Distribution:\n")
+        for cid, class_dist in client_class_counts.items():
+            f.write(f" Client {cid}: {class_dist}\n")
