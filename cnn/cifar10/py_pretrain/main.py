@@ -14,7 +14,7 @@ import seaborn as sns
 
 def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Using device: {device}")
+    print(f"\n🖥 Using device: {device}")
 
     transform = transforms.Compose([
         transforms.ToTensor(),
@@ -23,7 +23,6 @@ def main():
 
     trainset = torchvision.datasets.CIFAR10(root='./data', train=True, download=False, transform=transform)
     testset = torchvision.datasets.CIFAR10(root='./data', train=False, download=False, transform=transform)
-
 
     test_size = len(testset)
     fixed_indices = torch.randperm(test_size)[:100]
@@ -43,13 +42,16 @@ def main():
     experiment_dir = os.path.join(base_dir, f'cifar10_experiment_{datetime.now().strftime("%Y%m%d_%H%M%S")}')
     os.makedirs(experiment_dir, exist_ok=True)
 
-    n_values = [2,5,10,20]
+    n_values = [2, 5, 10]
+    entropy_weights = [1.0, 2.0, 3.0]
+    entropy_loss_types = [f'balsoftmax_entropy_{int(w*10)}' for w in entropy_weights]
+
     batch_size = 128
     testloader = torch.utils.data.DataLoader(testset, batch_size=batch_size, shuffle=False, num_workers=4)
     fixed_testloader = torch.utils.data.DataLoader(fixed_testset, batch_size=batch_size, shuffle=False, num_workers=4)
 
     for n in n_values:
-        print(f"\n=== Starting experiment with n={n} ===")
+        print(f"\n{'='*60}\n📊 Starting experiment with n = {n}\n{'='*60}")
         exp_dir = os.path.join(experiment_dir, f'n_{n}')
         os.makedirs(exp_dir, exist_ok=True)
 
@@ -60,7 +62,7 @@ def main():
         ]
 
         for method_name, alpha in split_methods:
-            print(f"\nStarting {method_name} experiment...")
+            print(f"\n🔷 Split method: {method_name.upper()}")
             method_dir = os.path.join(exp_dir, method_name)
             os.makedirs(method_dir, exist_ok=True)
             os.makedirs(os.path.join(method_dir, 'resnet'), exist_ok=True)
@@ -91,15 +93,15 @@ def main():
                         f.write(f"Class {j}: {int(distribution[i][j])}\n")
                     f.write("\n")
 
-            print("\nTraining ResNet ensemble...")
+            print(f"\n🟢 [ResNet] Training ensemble under {method_name.upper()}")
             models = []
             accuracies = []
             fixed_accuracies = []
 
             for i, subset in enumerate(subsets):
-                print(f"\nTraining ResNet {i+1}/{n}")
+                print(f"  🛠 Training ResNet {i+1}/{n}")
                 randaug_trainset = augment_subset(subset, augmentation_type='randaug', n=2, apply_augment=True)
-                trainloader = torch.utils.data.DataLoader(randaug_trainset, batch_size=batch_size, shuffle=True, num_workers=8)
+                trainloader = torch.utils.data.DataLoader(randaug_trainset, batch_size=batch_size, shuffle=True, num_workers=4)
                 resnet = ResNet18().to(device)
                 accuracy, fixed_accuracy, _ = train_model(resnet, trainloader, testloader, fixed_testloader, device)
                 accuracies.append(accuracy)
@@ -121,26 +123,27 @@ def main():
                 f.write(f"Ensemble Fixed Test Accuracy: {ensemble_fixed_acc:.2f}%\n")
 
             if alpha is None:
-                loss_types = ['vanilla', 'balsoftmax_entropy_5', 'balsoftmax_entropy_10']
+                loss_types = ['vanilla'] + entropy_loss_types
             else:
-                loss_types = ['balsoftmax_entropy_5', 'balsoftmax_entropy_10']
+                loss_types = entropy_loss_types
 
             for loss_type in loss_types:
                 loss_dir = os.path.join(method_dir, 'cnn', loss_type)
                 os.makedirs(loss_dir, exist_ok=True)
-                print(f"\nTraining CNN ensemble with {loss_type}...")
+                print(f"\n🔵 [TinyCNN] Training ensemble with loss: {loss_type}")
+
                 models = []
                 accuracies = []
                 fixed_accuracies = []
 
                 for i, subset in enumerate(subsets):
-                    print(f"\nTraining CNN {i+1}/{n}")
+                    print(f"  🛠 Training CNN {i+1}/{n}")
                     if loss_type.startswith('balsoftmax'):
-                        trainloader = torch.utils.data.DataLoader(subset, batch_size=batch_size, shuffle=True, num_workers=8)
+                        trainloader = torch.utils.data.DataLoader(subset, batch_size=batch_size, shuffle=True, num_workers=4)
                         sample_per_class = np.bincount([trainset.targets[idx] for idx in subset.indices], minlength=10)
                     else:
                         randaug_trainset = augment_subset(subset, augmentation_type='randaug', n=2, apply_augment=True)
-                        trainloader = torch.utils.data.DataLoader(randaug_trainset, batch_size=batch_size, shuffle=True, num_workers=8)
+                        trainloader = torch.utils.data.DataLoader(randaug_trainset, batch_size=batch_size, shuffle=True, num_workers=4)
                         sample_per_class = None
 
                     net = TinyCNN().to(device)

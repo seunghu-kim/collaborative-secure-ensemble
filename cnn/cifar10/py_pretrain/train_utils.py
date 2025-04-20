@@ -18,7 +18,7 @@ def train_model(net, trainloader, testloader, fixed_testloader, device,
             entropy_weight)
 
     optimizer = optim.AdamW(net.parameters(), lr=0.001, weight_decay=0.01)
-    epochs = 30 if isinstance(net, ResNet18().__class__) else 100
+    epochs = 20 if isinstance(net, ResNet18().__class__) else 100
     scheduler = CosineAnnealingLR(optimizer, T_max=epochs)
 
     best_acc = 0
