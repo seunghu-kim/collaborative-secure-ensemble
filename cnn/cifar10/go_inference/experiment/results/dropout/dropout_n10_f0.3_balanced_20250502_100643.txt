@@ -1,0 +1,34 @@
+
+=== CIFAR10 Dropout Experiment Results ===
+Number of Data Owners: 10
+Dropout Rate: 0.3
+Distribution: balanced
+Number of Test Samples: 100
+Number of Trials: 1
+
+Overall Results:
+Mean Accuracy: 61.00%
+StdDev Accuracy: 0.00%
+
+Individual Trial Results:
+
+Trial 1:
+Accuracy: 61.00%
+
+Client Times:
+- Key Generation: 8322.52 ± 0.00 ms
+- Data Encryption: 330.17 ± 67.99 ms
+- Final Decryption: 66.06 ± 4.45 ms
+- Total Decryption: 250.12 ± 41.96 ms
+
+Data Owner Times:
+- Key Generation: 2249.20 ± 0.00 ms
+- Model Encryption: 3037.10 ± 0.00 ms
+- Partial Decryption: 0.00 ms
+
+CSP Times:
+- Inference Time: 318507.16 ± 2643.22 ms
+- Ensemble Time: 0.00 ± 0.00 ms
+- Total Compute Time: 318507.29 ± 2643.24 ms
+- Client Transfer Latency: 6205.20 ± 605.53 ms
+- Data Owner Transfer Latency: 1776.51 ms

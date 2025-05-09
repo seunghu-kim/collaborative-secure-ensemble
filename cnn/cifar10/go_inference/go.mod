@@ -1,4 +1,4 @@
-module cnn/cifar1-/go_inference
+module cnn/cifar10/go_inference
 
 go 1.22.0
 

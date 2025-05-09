@@ -40,7 +40,7 @@ func TestCIFAR10Dropout(t *testing.T) {
 
 	partyCounts := []int{10}
 	dropoutRates := []float64{0.3}
-	distributions := []string{"dirichlet0.5"}
+	distributions := []string{"dirichlet0.1"}
 
 	for _, n := range partyCounts {
 		for _, f := range dropoutRates {
