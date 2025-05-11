@@ -3,14 +3,14 @@ import torchvision
 import torchvision.transforms as transforms
 import numpy as np
 import os
-from sklearn.metrics import accuracy_score
 from datetime import datetime
-import pandas as pd
-from models import TinyCNN, ResNet18
-from data_utils import augment_subset, create_dirichlet_split
+from sklearn.metrics import accuracy_score
+from models import TinyCNN
+from data_utils import create_dirichlet_split, augment_subset
 from train_utils import train_model, ensemble_predict
 import matplotlib.pyplot as plt
 import seaborn as sns
+import pandas as pd
 
 def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -27,11 +27,12 @@ def main():
     test_size = len(testset)
     fixed_indices = torch.randperm(test_size)[:100]
     fixed_testset = torch.utils.data.Subset(testset, fixed_indices)
+    testloader = torch.utils.data.DataLoader(testset, batch_size=128, shuffle=False, num_workers=4)
+    fixed_testloader = torch.utils.data.DataLoader(fixed_testset, batch_size=128, shuffle=False, num_workers=4)
 
     test_loader = torch.utils.data.DataLoader(fixed_testset, batch_size=100)
     test_data = next(iter(test_loader))[0]
     test_labels = np.array([testset.targets[i] for i in fixed_indices])
-
     test_data = test_data.numpy().reshape(100, -1)
     os.makedirs('test_data', exist_ok=True)
     df = pd.DataFrame(test_data)
@@ -42,133 +43,64 @@ def main():
     experiment_dir = os.path.join(base_dir, f'cifar10_experiment_{datetime.now().strftime("%Y%m%d_%H%M%S")}')
     os.makedirs(experiment_dir, exist_ok=True)
 
-    n_values = [2, 5, 10]
-    entropy_weights = [1.0, 2.0, 3.0]
-    entropy_loss_types = [f'balsoftmax_entropy_{int(w*10)}' for w in entropy_weights]
+    n = 10
+    alpha = 0.1
+    print(f"\n📊 Starting experiment with n = {n}, Dirichlet α = {alpha}")
 
-    batch_size = 128
-    testloader = torch.utils.data.DataLoader(testset, batch_size=batch_size, shuffle=False, num_workers=4)
-    fixed_testloader = torch.utils.data.DataLoader(fixed_testset, batch_size=batch_size, shuffle=False, num_workers=4)
+    subsets, distribution = create_dirichlet_split(trainset, n, alpha, save_path=os.path.join(experiment_dir, 'distribution.png'))
 
-    for n in n_values:
-        print(f"\n{'='*60}\n📊 Starting experiment with n = {n}\n{'='*60}")
-        exp_dir = os.path.join(experiment_dir, f'n_{n}')
-        os.makedirs(exp_dir, exist_ok=True)
+    with open(os.path.join(experiment_dir, 'distribution.txt'), 'w') as f:
+        for i in range(n):
+            f.write(f"Split {i+1} class distribution:\n")
+            for j in range(10):
+                f.write(f"  Class {j}: {int(distribution[i][j])}\n")
+            f.write("\n")
 
-        split_methods = [
-            ('balanced', None),
-            ('dirichlet0.1', 0.1),
-            ('dirichlet0.5', 0.5)
-        ]
+    loss_types = ['vanilla', 'balsoftmax'] + [f'balsoftmax_entropy_{int(w*10)}' for w in [0.1, 0.5, 1.0, 1.5, 2.0, 3.0]]
 
-        for method_name, alpha in split_methods:
-            print(f"\n🔷 Split method: {method_name.upper()}")
-            method_dir = os.path.join(exp_dir, method_name)
-            os.makedirs(method_dir, exist_ok=True)
-            os.makedirs(os.path.join(method_dir, 'resnet'), exist_ok=True)
-            os.makedirs(os.path.join(method_dir, 'cnn'), exist_ok=True)
+    for loss_type in loss_types:
+        print(f"\n🔵 Training TinyCNN ensemble with loss: {loss_type}")
+        loss_dir = os.path.join(experiment_dir, 'cnn', loss_type)
+        os.makedirs(loss_dir, exist_ok=True)
 
-            if alpha is None:
-                indices = torch.randperm(len(trainset))
-                split_size = len(trainset) // n
-                subsets = [torch.utils.data.Subset(trainset, indices[i*split_size:(i+1)*split_size]) for i in range(n)]
-                distribution = np.zeros((n, 10))
-                for i, subset in enumerate(subsets):
-                    distribution[i] = np.bincount([trainset.targets[idx] for idx in subset.indices], minlength=10)
-                plt.figure(figsize=(10, 8))
-                sns.heatmap(distribution, annot=True, fmt='g', cmap='YlOrRd')
-                plt.title(f'Class Distribution (Balanced)')
-                plt.xlabel('Class')
-                plt.ylabel('Split')
-                plt.savefig(os.path.join(method_dir, 'distribution.png'))
-                plt.close()
+        models = []
+        accuracies = []
+        fixed_accuracies = []
+
+        for i, subset in enumerate(subsets):
+            print(f"  🛠 Training model {i+1}/{n}")
+            if loss_type == 'vanilla':
+                aug_subset = augment_subset(subset, augmentation_type='randaug', n=2)
+                trainloader = torch.utils.data.DataLoader(aug_subset, batch_size=128, shuffle=True, num_workers=4)
+                sample_per_class = None
             else:
-                subsets, distribution = create_dirichlet_split(trainset, n, alpha, save_path=os.path.join(method_dir, 'distribution.png'))
+                trainloader = torch.utils.data.DataLoader(subset, batch_size=128, shuffle=True, num_workers=4)
+                sample_per_class = np.bincount([trainset.targets[idx] for idx in subset.indices], minlength=10)
 
-            with open(os.path.join(method_dir, 'distribution.txt'), 'w') as f:
-                f.write(f"Dataset distribution for {method_name}:\n\n")
-                for i in range(n):
-                    f.write(f"Split {i+1}:\n")
-                    for j in range(10):
-                        f.write(f"Class {j}: {int(distribution[i][j])}\n")
-                    f.write("\n")
+            model = TinyCNN().to(device)
+            acc, fixed_acc, params = train_model(
+                model, trainloader, testloader, fixed_testloader, device,
+                model_save_path=os.path.join(loss_dir, f'model_params{i+1}.json'),
+                training_mode=loss_type, sample_per_class=sample_per_class
+            )
+            models.append(model)
+            accuracies.append(acc)
+            fixed_accuracies.append(fixed_acc)
 
-            print(f"\n🟢 [ResNet] Training ensemble under {method_name.upper()}")
-            models = []
-            accuracies = []
-            fixed_accuracies = []
+        ensemble_preds = ensemble_predict(models, testloader, device)
+        ensemble_fixed_preds = ensemble_predict(models, fixed_testloader, device)
+        ensemble_acc = accuracy_score(testset.targets, ensemble_preds) * 100
+        ensemble_fixed_acc = accuracy_score([testset.targets[i] for i in fixed_indices], ensemble_fixed_preds) * 100
 
-            for i, subset in enumerate(subsets):
-                print(f"  🛠 Training ResNet {i+1}/{n}")
-                randaug_trainset = augment_subset(subset, augmentation_type='randaug', n=2, apply_augment=True)
-                trainloader = torch.utils.data.DataLoader(randaug_trainset, batch_size=batch_size, shuffle=True, num_workers=4)
-                resnet = ResNet18().to(device)
-                accuracy, fixed_accuracy, _ = train_model(resnet, trainloader, testloader, fixed_testloader, device)
-                accuracies.append(accuracy)
-                fixed_accuracies.append(fixed_accuracy)
-                models.append(resnet)
+        with open(os.path.join(loss_dir, 'results.txt'), 'w') as f:
+            f.write("Individual Model Accuracies:\n")
+            for i, (acc, fixed_acc) in enumerate(zip(accuracies, fixed_accuracies)):
+                f.write(f"Model {i+1}: Test Acc = {acc:.2f}%, Fixed Test Acc = {fixed_acc:.2f}%\n")
+            f.write(f"\nMean Test Accuracy: {np.mean(accuracies):.2f}%\n")
+            f.write(f"Mean Fixed Test Accuracy: {np.mean(fixed_accuracies):.2f}%\n")
+            f.write(f"Ensemble Test Accuracy: {ensemble_acc:.2f}%\n")
+            f.write(f"Ensemble Fixed Test Accuracy: {ensemble_fixed_acc:.2f}%\n")
 
-            ensemble_preds = ensemble_predict(models, testloader, device)
-            ensemble_fixed_preds = ensemble_predict(models, fixed_testloader, device)
-            ensemble_acc = accuracy_score(testset.targets, ensemble_preds) * 100
-            ensemble_fixed_acc = accuracy_score([testset.targets[i] for i in fixed_indices], ensemble_fixed_preds) * 100
-
-            with open(os.path.join(method_dir, 'resnet', 'results.txt'), 'w') as f:
-                f.write("Individual Model Accuracies:\n")
-                for i, (acc, fixed_acc) in enumerate(zip(accuracies, fixed_accuracies)):
-                    f.write(f"Model {i+1}:\n  Test Accuracy: {acc:.2f}%\n  Fixed Test Accuracy: {fixed_acc:.2f}%\n")
-                f.write(f"\nMean Test Accuracy: {np.mean(accuracies):.2f}%\n")
-                f.write(f"Mean Fixed Test Accuracy: {np.mean(fixed_accuracies):.2f}%\n")
-                f.write(f"Ensemble Test Accuracy: {ensemble_acc:.2f}%\n")
-                f.write(f"Ensemble Fixed Test Accuracy: {ensemble_fixed_acc:.2f}%\n")
-
-            if alpha is None:
-                loss_types = ['vanilla'] + entropy_loss_types
-            else:
-                loss_types = entropy_loss_types
-
-            for loss_type in loss_types:
-                loss_dir = os.path.join(method_dir, 'cnn', loss_type)
-                os.makedirs(loss_dir, exist_ok=True)
-                print(f"\n🔵 [TinyCNN] Training ensemble with loss: {loss_type}")
-
-                models = []
-                accuracies = []
-                fixed_accuracies = []
-
-                for i, subset in enumerate(subsets):
-                    print(f"  🛠 Training CNN {i+1}/{n}")
-                    if loss_type.startswith('balsoftmax'):
-                        trainloader = torch.utils.data.DataLoader(subset, batch_size=batch_size, shuffle=True, num_workers=4)
-                        sample_per_class = np.bincount([trainset.targets[idx] for idx in subset.indices], minlength=10)
-                    else:
-                        randaug_trainset = augment_subset(subset, augmentation_type='randaug', n=2, apply_augment=True)
-                        trainloader = torch.utils.data.DataLoader(randaug_trainset, batch_size=batch_size, shuffle=True, num_workers=4)
-                        sample_per_class = None
-
-                    net = TinyCNN().to(device)
-                    accuracy, fixed_accuracy, params = train_model(
-                        net, trainloader, testloader, fixed_testloader, device,
-                        os.path.join(loss_dir, f'model_params{i+1}.json'),
-                        loss_type, sample_per_class
-                    )
-                    accuracies.append(accuracy)
-                    fixed_accuracies.append(fixed_accuracy)
-                    models.append(net)
-
-                ensemble_preds = ensemble_predict(models, testloader, device)
-                ensemble_fixed_preds = ensemble_predict(models, fixed_testloader, device)
-                ensemble_acc = accuracy_score(testset.targets, ensemble_preds) * 100
-                ensemble_fixed_acc = accuracy_score([testset.targets[i] for i in fixed_indices], ensemble_fixed_preds) * 100
-
-                with open(os.path.join(loss_dir, 'results.txt'), 'w') as f:
-                    f.write("Individual Model Accuracies:\n")
-                    for i, (acc, fixed_acc) in enumerate(zip(accuracies, fixed_accuracies)):
-                        f.write(f"Model {i+1}:\n  Test Accuracy: {acc:.2f}%\n  Fixed Test Accuracy: {fixed_acc:.2f}%\n")
-                    f.write(f"\nMean Test Accuracy: {np.mean(accuracies):.2f}%\n")
-                    f.write(f"Mean Fixed Test Accuracy: {np.mean(fixed_accuracies):.2f}%\n")
-                    f.write(f"Ensemble Test Accuracy: {ensemble_acc:.2f}%\n")
-                    f.write(f"Ensemble Fixed Test Accuracy: {ensemble_fixed_acc:.2f}%\n")
 
 if __name__ == '__main__':
     main()

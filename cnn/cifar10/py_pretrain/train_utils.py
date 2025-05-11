@@ -4,18 +4,20 @@ import numpy as np
 import torch.optim as optim
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from tqdm import tqdm
-from loss import BalancedSoftmaxLossWithEntropyReg
+from loss import BalancedSoftmaxLoss, BalancedSoftmaxLossWithEntropyReg
 from models import TinyCNN, ResNet18
 
 def train_model(net, trainloader, testloader, fixed_testloader, device, 
                 model_save_path=None, training_mode='vanilla', sample_per_class=None):
     if training_mode == 'vanilla':
         criterion = nn.CrossEntropyLoss()
-    else:
+    elif training_mode == 'balsoftmax':
+        criterion = BalancedSoftmaxLoss(10, sample_per_class)
+    elif training_mode.startswith('balsoftmax_entropy_'):
         entropy_weight = float(training_mode.split('_')[-1]) / 10
-        criterion = BalancedSoftmaxLossWithEntropyReg(10, 
-            sample_per_class if sample_per_class is not None else [1]*10, 
-            entropy_weight)
+        criterion = BalancedSoftmaxLossWithEntropyReg(10, sample_per_class, entropy_weight)
+    else:
+        raise ValueError(f"Unsupported training mode: {training_mode}")
 
     optimizer = optim.AdamW(net.parameters(), lr=0.001, weight_decay=0.01)
     epochs = 20 if isinstance(net, ResNet18().__class__) else 100
