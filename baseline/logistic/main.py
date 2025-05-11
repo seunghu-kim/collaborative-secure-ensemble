@@ -124,8 +124,10 @@ def train_client(model, loader, args, global_params=None):
             loss = loss_fn(pred, yb)
             if args.algorithm == "fedprox" and global_params is not None:
                 prox_term = 0.0
-                for w, w_t in zip(model.parameters(), global_params):
-                    prox_term += ((w - w_t) ** 2).sum()
+                for name, param in model.named_parameters():
+                    if "bias" in name:
+                        continue
+                    prox_term += ((param - global_params[name]) ** 2).sum()
                 loss += (args.mu / 2) * prox_term
             optimizer.zero_grad()
             loss.backward()
@@ -133,10 +135,10 @@ def train_client(model, loader, args, global_params=None):
 
 def get_full_weights(model, feature_indices, total_dim):
     W = torch.zeros(total_dim, 1)
-    local_W = list(model.parameters())[0].detach()
+    local_W = list(model.parameters())[0].detach().view(-1)
     b = list(model.parameters())[1].detach()
     for i, idx in enumerate(feature_indices):
-        W[idx, 0] = local_W[0, i]
+        W[idx, 0] = local_W[i]
     return W, b
 
 def load_global_weights(model, global_W, global_b, feat_idxs):
@@ -145,10 +147,12 @@ def load_global_weights(model, global_W, global_b, feat_idxs):
         for i, idx in enumerate(feat_idxs):
             model.linear.weight[0, i] = global_W[idx, 0]
 
-
 def run_experiment(dataset_name, split_type, method, n_clients, algo, output_file):
-    if split_type == "vertical" and skip_config[dataset_name][split_type][[2,5,10,20].index(n_clients)]:
-        return
+    if split_type == "vertical":
+        index_map = {n: i for i, n in enumerate([2, 5, 10, 20])}
+        if dataset_name in skip_config and n_clients in index_map:
+            if skip_config[dataset_name][split_type][index_map[n_clients]]:
+                return
 
     total_acc = 0.0
     trials = 10
@@ -171,21 +175,26 @@ def run_experiment(dataset_name, split_type, method, n_clients, algo, output_fil
 
         for _ in range(args.rounds):
             local_ws, local_bs = [], []
+            sample_counts = []
             for X_c, y_c, feat_idxs in splits:
                 input_dim = X_c.shape[1]
                 model = LogisticRegressionModel(input_dim)
-                
                 load_global_weights(model, global_W, global_b, feat_idxs)
+
+                global_state_dict = model.state_dict()
+                global_params = {k: v.clone().detach() for k, v in global_state_dict.items()}
+
                 loader = prepare_loader(X_c, y_c)
-                
-                global_params = [global_W.clone(), global_b.clone()]
                 train_client(model, loader, args, global_params if algo == "fedprox" else None)
-                
+
                 w_full, b = get_full_weights(model, feat_idxs, total_dim)
                 local_ws.append(w_full)
                 local_bs.append(b)
-            global_W = sum(local_ws) / len(local_ws)
-            global_b = sum(local_bs) / len(local_bs)
+                sample_counts.append(len(y_c))
+
+            total_samples = sum(sample_counts)
+            global_W = sum(w * (n / total_samples) for w, n in zip(local_ws, sample_counts))
+            global_b = sum(b * (n / total_samples) for b, n in zip(local_bs, sample_counts))
 
         with torch.no_grad():
             X_test_tensor = torch.FloatTensor(X_test)
@@ -196,7 +205,7 @@ def run_experiment(dataset_name, split_type, method, n_clients, algo, output_fil
 
     avg_acc = total_acc / trials
     with open(output_file, "a") as f:
-        f.write(f"{dataset_name},{split_type},{method},n={n_clients},{algo},acc={avg_acc:.4f}\\n")
+        f.write(f"{dataset_name},{split_type},{method},n={n_clients},{algo},acc={avg_acc:.4f}\n")
     print(f"{dataset_name},{split_type},{method},n={n_clients},{algo},acc={avg_acc:.4f}")
 
 if __name__ == "__main__":
@@ -204,7 +213,7 @@ if __name__ == "__main__":
     split_types = ["horizontal", "vertical"]
     methods = ["balanced", "dirichlet_0.5", "dirichlet_0.1"]
     n_values = [2, 5, 10, 20]
-    algos = ["fedavg", "fedprox"]
+    algos = ["fedavg", "fedprox"] 
     for algo in algos:
         output_file = f"logistic_results_{algo}.txt"
         for dataset in datasets:

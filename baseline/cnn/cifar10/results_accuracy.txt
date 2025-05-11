@@ -1,0 +1,2 @@
+Algorithm 	NumUsers 	Alpha       	Correct/Total  	Accuracy  
+FedAvg    	2        	balanced    	11/100            	0.1100

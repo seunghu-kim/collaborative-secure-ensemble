@@ -8,6 +8,7 @@ class QuadraticActivation(nn.Module):
 class MnistNN1(nn.Module):
     def __init__(self):
         super(MnistNN1, self).__init__()
+        self.is_cnn_input = False
         self.fc1 = nn.Linear(784, 64)
         self.quad = QuadraticActivation()
         self.fc2 = nn.Linear(64, 10)

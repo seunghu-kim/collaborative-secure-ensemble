@@ -12,6 +12,18 @@ from data_split_loader import create_custom_data_loaders, create_balanced_data_l
 from FLAlgorithms.servers.serveravg import FedAvg
 from FLAlgorithms.servers.serverFedProx import FedProx
 
+def get_preferred_device():
+    if torch.backends.mps.is_available():
+        device = torch.device("mps")
+        print("[INFO] ✅ Using device: MPS (Apple Metal GPU backend)")
+    elif torch.cuda.is_available():
+        device = torch.device("cuda")
+        print(f"[INFO] ✅ Using device: CUDA ({torch.cuda.get_device_name(device)})")
+    else:
+        device = torch.device("cpu")
+        print("[INFO] ⚠️ Using device: CPU (No MPS or CUDA available)")
+    return device
+
 class DummyArgs:
     def __init__(self, algorithm, num_users, alpha):
         self.dataset = f'fmnist_alpha{alpha}_n{num_users}'
@@ -22,7 +34,7 @@ class DummyArgs:
         self.num_users = num_users
         self.learning_rate = 0.001
         self.num_glob_iters = 50
-        self.device = 'cpu'
+        self.device = get_preferred_device()
         self.embedding = 0
         self.result_path = './results'
         self.train = 3
