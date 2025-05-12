@@ -2,6 +2,7 @@ import sys
 import os
 import torch
 import pandas as pd
+from data_utils import augment_subset
 from torch.utils.data import DataLoader, TensorDataset
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../external/FedGen")))
@@ -28,17 +29,17 @@ class DummyArgs:
         self.dataset = 'cifar10'
         self.model = 'cifar10_nn3'
         self.algorithm = algorithm
-        self.batch_size = 32
-        self.local_epochs = 32
+        self.batch_size = 64
+        self.local_epochs = 16
         self.num_users = num_users
-        self.learning_rate = 0.001
-        self.num_glob_iters = 50
+        self.learning_rate = 0.01
+        self.num_glob_iters = 300
         self.device = get_preferred_device()
         self.embedding = 0
         self.result_path = './results'
         self.train = 3
-        self.K = 5
-        self.personal_learning_rate = 0.001
+        self.K = 10
+        self.personal_learning_rate = 0.01
         self.times = 1
         self.beta = 1.0
         self.lamda = 1
@@ -88,7 +89,7 @@ def run_all_experiments():
     os.makedirs(os.path.dirname(results_path) or ".", exist_ok=True)
     print(f"[*] Results will be saved to: {results_path}")
     with open(results_path, "w") as f:
-        f.write(f"{'Algorithm':<10}\t{'NumUsers':<9}\t{'Alpha':<12}\t{'Correct/Total':<15}\t{'Accuracy':<10}\n")
+        f.write(f"{'Algorithm':<10}\t{'NumUsers':<9}\t{'Alpha':<12}\t{'BestRound':<10}\t{'Correct/Total':<15}\t{'Accuracy':<10}\n")
         for algorithm in ["FedAvg", "FedProx"]:
             for num_users in [2, 5, 10]:
                 for alpha in ["balanced", "0.5", "0.1"]:
@@ -101,18 +102,24 @@ def run_all_experiments():
                         user_loaders = create_custom_data_loaders(dist_path, num_users, batch_size=args.batch_size)
                     user_datasets = [list(loader.dataset) for loader in user_loaders]
                     user_datasets = [[ds[i] for i in range(len(ds))] for ds in user_datasets]
+                    user_datasets = [
+                        list(augment_subset(torch.utils.data.Subset(ds, range(len(ds))),
+                                            augmentation_type='randaug', n=2, apply_augment=True))
+                        for ds in user_datasets
+                    ]
                     model = Cifar10NN3(), args.model
                     server = create_server(args, model, user_datasets)
+                    test_loader = load_cifar10_test_from_csv(batch_size=args.batch_size)
                     print_model_checksum(server.model, "Before training")
                     print("[*] Starting federated training...")
-                    server.train(args)
+                    best_accuracy, best_round = server.train(args, test_loader=test_loader)
                     print("[*] Training completed.")
                     print_model_checksum(server.model, "After training")
-                    test_loader = load_cifar10_test_from_csv()
-                    correct, total, accuracy = evaluate_on_central_test(server.model, test_loader)
-                    f.write(f"{algorithm:<10}\t{num_users:<9}\t{alpha:<12}\t{correct}/{total:<15}\t{accuracy:.4f}\n")
+                    correct, total, accuracy = evaluate_on_central_test(server.model, test_loader, device=args.device)
+                    f.write(f"{algorithm:<10}\t{num_users:<9}\t{alpha:<12}\t{best_round:<10}\t{correct}/{total:<15}\t{accuracy:.4f}\n")
                     f.flush()
                     print("[*] Evaluation result logged.\n")
+
 
 if __name__ == "__main__":
     run_all_experiments()

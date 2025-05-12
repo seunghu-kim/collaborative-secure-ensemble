@@ -28,7 +28,6 @@ def create_custom_data_loaders(distribution_path, num_users, batch_size=32):
     class_indices = defaultdict(list)
     for idx, (img, label) in enumerate(full_dataset):
         class_indices[int(label)].append(idx)
-    from collections import defaultdict
     splits = defaultdict(list)
     current_split = -1
     with open(distribution_path, 'r') as f:

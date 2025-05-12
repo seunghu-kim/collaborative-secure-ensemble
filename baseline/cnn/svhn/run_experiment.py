@@ -1,9 +1,9 @@
-# run_experiment.py
 import sys
 import os
 import torch
 import pandas as pd
 from torch.utils.data import DataLoader, TensorDataset
+from data_utils import augment_subset
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../external/FedGen")))
 
@@ -30,16 +30,16 @@ class DummyArgs:
         self.model = 'svhn_nn3'
         self.algorithm = algorithm
         self.batch_size = 32
-        self.local_epochs = 32
+        self.local_epochs = 16
         self.num_users = num_users
-        self.learning_rate = 0.001
-        self.num_glob_iters = 50
+        self.learning_rate = 0.01
+        self.num_glob_iters = 300
         self.device = get_preferred_device()
         self.embedding = 0
         self.result_path = './results'
         self.train = 3
-        self.K = 5
-        self.personal_learning_rate = 0.001
+        self.K = 10
+        self.personal_learning_rate = 0.01
         self.times = 1
         self.beta = 1.0
         self.lamda = 1
@@ -61,7 +61,6 @@ def load_svhn_test_from_csv(path="svhn_test.csv", batch_size=32):
     images = torch.tensor(df.drop("label", axis=1).values).float().reshape(-1, 3, 32, 32)
     dataset = TensorDataset(images, labels)
     return DataLoader(dataset, batch_size=batch_size, shuffle=False)
-
 
 def evaluate_on_central_test(model, test_loader, device='cpu'):
     model.to(device)
@@ -90,12 +89,15 @@ def run_all_experiments():
     os.makedirs(os.path.dirname(results_path) or ".", exist_ok=True)
     print(f"[*] Results will be saved to: {results_path}")
     with open(results_path, "w") as f:
-        f.write(f"{'Algorithm':<10}\t{'NumUsers':<9}\t{'Alpha':<12}\t{'Correct/Total':<15}\t{'Accuracy':<10}\n")
+        f.write(f"{'Algorithm':<10}\t{'NumUsers':<9}\t{'Alpha':<12}\t{'BestRound':<10}\t{'Correct/Total':<15}\t{'Accuracy':<10}\n")
+
         for algorithm in ["FedAvg", "FedProx"]:
-            for num_users in [2, 5, 10]:
+            # for num_users in [2, 5, 10]:
+            for num_users in [2]:
                 for alpha in ["balanced", "0.5", "0.1"]:
                     print(f"\n[=] Starting experiment: {algorithm} | Users: {num_users} | Alpha: {alpha}")
                     args = DummyArgs(algorithm, num_users, alpha)
+
                     if alpha == "balanced":
                         user_loaders = create_balanced_data_loaders(num_users, batch_size=args.batch_size)
                     else:
@@ -104,16 +106,25 @@ def run_all_experiments():
 
                     user_datasets = [list(loader.dataset) for loader in user_loaders]
                     user_datasets = [[ds[i] for i in range(len(ds))] for ds in user_datasets]
-                    model = SvhnNN3(), args.model
+
+                    user_datasets = [
+                        list(augment_subset(torch.utils.data.Subset(ds, range(len(ds))),
+                                            augmentation_type='randaug', n=2, apply_augment=True))
+                        for ds in user_datasets
+                    ]
+
+                    model = (SvhnNN3(), args.model)
                     server = create_server(args, model, user_datasets)
+                    test_loader = load_svhn_test_from_csv(batch_size=args.batch_size)
+
                     print_model_checksum(server.model, "Before training")
                     print("[*] Starting federated training...")
-                    server.train(args)
+                    best_accuracy, best_round = server.train(args, test_loader=test_loader)
                     print("[*] Training completed.")
                     print_model_checksum(server.model, "After training")
-                    test_loader = load_svhn_test_from_csv()
-                    correct, total, accuracy = evaluate_on_central_test(server.model, test_loader)
-                    f.write(f"{algorithm:<10}\t{num_users:<9}\t{alpha:<12}\t{correct}/{total:<15}\t{accuracy:.4f}\n")
+
+                    correct, total, accuracy = evaluate_on_central_test(server.model, test_loader, device=args.device)
+                    f.write(f"{algorithm:<10}\t{num_users:<9}\t{alpha:<12}\t{best_round:<10}\t{correct}/{total:<15}\t{accuracy:.4f}\n")
                     f.flush()
                     print("[*] Evaluation result logged.\n")
 

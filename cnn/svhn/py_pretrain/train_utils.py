@@ -22,7 +22,7 @@ def train_model(net, trainloader, testloader, fixed_testloader, device,
     # optimizer = optim.SGD(net.parameters(), lr=0.01, momentum=0.9, weight_decay=1e-4)
     optimizer = optim.AdamW(net.parameters(), lr=0.002, weight_decay=0.01)
     epochs = 20 if str(type(net)) == "<class 'models.ResNet'>" else 100
-    scheduler = CosineAnnealingLR(optimizer, T_max=epochs)
+    scheduler = CosineAnnealingLR(optimizer, T_max=epochs) 
     
     best_acc = 0
     best_fixed_acc = 0
