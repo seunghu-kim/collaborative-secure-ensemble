@@ -84,7 +84,7 @@ def run_all_experiments():
     os.makedirs(os.path.dirname(results_path) or ".", exist_ok=True)
     print(f"[*] Results will be saved to: {results_path}")
     with open(results_path, "w") as f:
-        f.write(f"{'Algorithm':<10}\t{'NumUsers':<9}\t{'Alpha':<12}\t{'Correct/Total':<15}\t{'Accuracy':<10}\n")
+        f.write(f"{'Algorithm':<10}\t{'NumUsers':<9}\t{'Alpha':<12}\t{'BestRound':<10}\t{'Correct/Total':<15}\t{'Accuracy':<10}\n")
 
         for algorithm in ["FedAvg", "FedProx"]:
             for num_users in [2, 5, 10]:
@@ -101,20 +101,22 @@ def run_all_experiments():
                         user_loaders = create_custom_data_loaders(dist_path, num_users, batch_size=args.batch_size)
 
                     user_datasets = [list(loader.dataset) for loader in user_loaders]
-                    model = MnistNN1(), args.model
+                    model = MnistNN1()
                     server = create_server(args, model, user_datasets)
 
+                    test_loader = load_mnist_test_from_csv(batch_size=args.batch_size)
+
                     print("[*] Starting federated training...")
-                    server.train(args)
+                    best_accuracy, best_round = server.train(args, test_loader=test_loader)
                     print("[*] Training completed.")
 
-                    test_loader = load_mnist_test_from_csv()
                     print("[*] Evaluating global model on central test set...")
-                    correct, total, accuracy = evaluate_on_central_test(server.model, test_loader)
+                    correct, total, accuracy = evaluate_on_central_test(server.model, test_loader, device=args.device)
 
-                    f.write(f"{algorithm:<10}\t{num_users:<9}\t{alpha:<12}\t{correct}/{total:<15}\t{accuracy:.4f}\n")
+                    f.write(f"{algorithm:<10}\t{num_users:<9}\t{alpha:<12}\t{best_round:<10}\t{correct}/{total:<15}\t{accuracy:.4f}\n")
                     f.flush()
                     print("[*] Evaluation result logged.\n")
+
 
 if __name__ == "__main__":
     run_all_experiments()

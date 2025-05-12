@@ -33,7 +33,7 @@ class DummyArgs:
         self.local_epochs = 32
         self.num_users = num_users
         self.learning_rate = 0.001
-        self.num_glob_iters = 50
+        self.num_glob_iters = 100
         self.device = get_preferred_device()
         self.embedding = 0
         self.result_path = './results'
@@ -83,7 +83,7 @@ def run_all_experiments():
     os.makedirs(os.path.dirname(results_path) or ".", exist_ok=True)
     print(f"[*] Results will be saved to: {results_path}")
     with open(results_path, "w") as f:
-        f.write(f"{'Algorithm':<10}\t{'NumUsers':<9}\t{'Alpha':<12}\t{'Correct/Total':<15}\t{'Accuracy':<10}\n")
+        f.write(f"{'Algorithm':<10}\t{'NumUsers':<9}\t{'Alpha':<12}\t{'BestRound':<10}\t{'Correct/Total':<15}\t{'Accuracy':<10}\n")
 
         for algorithm in ["FedAvg", "FedProx"]:
             for num_users in [2, 5, 10]:
@@ -100,24 +100,24 @@ def run_all_experiments():
                         user_loaders = create_custom_data_loaders(dist_path, num_users, batch_size=args.batch_size)
 
                     user_datasets = [list(loader.dataset) for loader in user_loaders]
-                    model = FmnistNN2(), args.model
+                    model = FmnistNN2()
                     server = create_server(args, model, user_datasets)
 
-                    print_model_checksum(server.model, "Before training")  # 학습 전 체크섬 출력
+                    test_loader = load_fmnist_test_from_csv(batch_size=args.batch_size)
+
+                    print_model_checksum(server.model, "Before training")
 
                     print("[*] Starting federated training...")
-                    server.train(args)
+                    best_accuracy, best_round = server.train(args, test_loader=test_loader)
                     print("[*] Training completed.")
 
-                    print_model_checksum(server.model, "After training")  # 학습 후 체크섬 출력
+                    print_model_checksum(server.model, "After training")
 
-                    test_loader = load_fmnist_test_from_csv()
-                    print("[*] Evaluating global model on central test set...")
-                    correct, total, accuracy = evaluate_on_central_test(server.model, test_loader)
-
-                    f.write(f"{algorithm:<10}\t{num_users:<9}\t{alpha:<12}\t{correct}/{total:<15}\t{accuracy:.4f}\n")
+                    correct, total, accuracy = evaluate_on_central_test(server.model, test_loader, device=args.device)
+                    f.write(f"{algorithm:<10}\t{num_users:<9}\t{alpha:<12}\t{best_round:<10}\t{correct}/{total:<15}\t{accuracy:.4f}\n")
                     f.flush()
                     print("[*] Evaluation result logged.\n")
+
 
 
 def print_model_checksum(model, tag):
