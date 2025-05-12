@@ -33,7 +33,7 @@ class DummyArgs:
         self.local_epochs = 32
         self.num_users = num_users
         self.learning_rate = 0.001
-        self.num_glob_iters = 200
+        self.num_glob_iters = 300
         self.device = get_preferred_device()
         self.embedding = 0
         self.result_path = './results'
