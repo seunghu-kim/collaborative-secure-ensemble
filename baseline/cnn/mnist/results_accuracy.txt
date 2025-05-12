@@ -1,1 +1,1 @@
-Algorithm 	NumUsers 	Alpha       	Correct/Total  	Accuracy  
+Algorithm 	NumUsers 	Alpha       	BestRound 	Correct/Total  	Accuracy  

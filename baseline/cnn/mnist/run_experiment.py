@@ -86,7 +86,8 @@ def run_all_experiments():
     with open(results_path, "w") as f:
         f.write(f"{'Algorithm':<10}\t{'NumUsers':<9}\t{'Alpha':<12}\t{'BestRound':<10}\t{'Correct/Total':<15}\t{'Accuracy':<10}\n")
 
-        for algorithm in ["FedAvg", "FedProx"]:
+        # for algorithm in ["FedAvg", "FedProx"]:
+        for algorithm in ["FedProx"]:
             for num_users in [2, 5, 10]:
                 for alpha in ["balanced", "0.5", "0.1"]:
                     print(f"\n[=] Starting experiment: {algorithm} | Users: {num_users} | Alpha: {alpha}")
@@ -101,7 +102,7 @@ def run_all_experiments():
                         user_loaders = create_custom_data_loaders(dist_path, num_users, batch_size=args.batch_size)
 
                     user_datasets = [list(loader.dataset) for loader in user_loaders]
-                    model = MnistNN1()
+                    model = (MnistNN1(), args.model)
                     server = create_server(args, model, user_datasets)
 
                     test_loader = load_mnist_test_from_csv(batch_size=args.batch_size)
