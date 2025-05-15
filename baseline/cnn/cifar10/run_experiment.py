@@ -29,17 +29,17 @@ class DummyArgs:
         self.dataset = 'cifar10'
         self.model = 'cifar10_nn3'
         self.algorithm = algorithm
-        self.batch_size = 64
-        self.local_epochs = 16
+        self.batch_size = 32
+        self.local_epochs = 32
         self.num_users = num_users
-        self.learning_rate = 0.01
-        self.num_glob_iters = 300
+        self.learning_rate = 0.015
+        self.num_glob_iters = 200
         self.device = get_preferred_device()
         self.embedding = 0
         self.result_path = './results'
         self.train = 3
         self.K = 10
-        self.personal_learning_rate = 0.01
+        self.personal_learning_rate = 0.015 # balanced 0.02 
         self.times = 1
         self.beta = 1.0
         self.lamda = 1
@@ -92,7 +92,8 @@ def run_all_experiments():
         f.write(f"{'Algorithm':<10}\t{'NumUsers':<9}\t{'Alpha':<12}\t{'BestRound':<10}\t{'Correct/Total':<15}\t{'Accuracy':<10}\n")
         for algorithm in ["FedAvg", "FedProx"]:
             for num_users in [2, 5, 10]:
-                for alpha in ["balanced", "0.5", "0.1"]:
+                for alpha in ["balanced"]:
+                # for alpha in ["balanced", "0.5", "0.1"]:
                     print(f"\n[=] Starting experiment: {algorithm} | Users: {num_users} | Alpha: {alpha}")
                     args = DummyArgs(algorithm, num_users, alpha)
                     if alpha == "balanced":

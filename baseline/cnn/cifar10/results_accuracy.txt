@@ -1,2 +1,7 @@
 Algorithm 	NumUsers 	Alpha       	BestRound 	Correct/Total  	Accuracy  
-FedAvg    	2        	balanced    	6         	38/100            	0.3800
+FedAvg    	2        	balanced    	14        	38/100            	0.3800
+FedAvg    	5        	balanced    	12        	44/100            	0.4400
+FedAvg    	10       	balanced    	5         	39/100            	0.3900
+FedProx   	2        	balanced    	12        	38/100            	0.3800
+FedProx   	5        	balanced    	194       	39/100            	0.3900
+FedProx   	10       	balanced    	53        	39/100            	0.3900
