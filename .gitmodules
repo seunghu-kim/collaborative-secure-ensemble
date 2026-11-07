@@ -1,13 +1,4 @@
 [submodule "snu-mghe"]
 	path = snu-mghe
-	url = https://github.com/oksuman/snu-mghe.git
-    branch = main
-[submodule "baseline/fedgen."]
-	path = baseline/fedgen.
-	url = https://github.com/zhuangdizhu/FedGen
-[submodule "baseline/fedgen"]
-	path = baseline/fedgen
-	url = https://github.com/zhuangdizhu/FedGen
-[submodule "baseline/cnn/external/FedGen"]
-	path = baseline/cnn/external/FedGen
-	url = https://github.com/oksuman/FedGen.git
+	url = https://github.com/seunghu-kim/snu-mghe.git
+	branch = main

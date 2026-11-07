@@ -11,14 +11,22 @@ service CSPService {
   // Inference phase
   rpc RequestInference (InferenceRequest) returns (InferenceResponse) {}
   
-  // Decryption phase
-  rpc RequestPartialDecryption (PartialDecryptionRequest) returns (PartialDecryptionResponse) {}
+  // Decryption phase (share-based)
+  rpc RequestPartialDecryptionShare (PartialDecryptionRequest) returns (PartialDecryptionShareResponse) {}
 }
 
 // Data Owner Service definition
 service DataOwnerService {
-  // Partial decryption service
+  // in-place
+  // Legacy noise-free RPC: disabled in the data owner (returns Unimplemented).
   rpc PerformPartialDecryption (PartialDecryptionRequest) returns (PartialDecryptionResponse) {}
+  
+  // noise flooding share 
+  // Raw-share RPC: disabled in the data owner (returns Unimplemented); kept for wire compatibility.
+  rpc PerformPartialDecryptionShare (PartialDecryptionRequest) returns (PartialDecryptionShareResponse) {}
+
+  // Encrypted share: (c_i*s_i + phi_i + r_i0, r_i1) with (r_i0, r_i1) a fresh Enc_pkC(0).
+  rpc PerformEncryptedPartialDecryptionShare (PartialDecryptionRequest) returns (EncryptedPartialDecryptionShareResponse) {}
 }
 
 // Data structures for model enrollment
@@ -52,13 +60,27 @@ message InferenceResponse {
   int64 decryption_start_time = 2;
 }
 
-// Data structures for partial decryption
+// Data structures for partial decryption (legacy)
 message PartialDecryptionRequest {
   bytes encrypted_result = 1;
   string party_id = 2;
   int64 serialization_start_time = 3;
+  bytes client_public_key = 4; // serialized pk_C, forwarded by the CSP from InferenceRequest.public_key
 }
 
 message PartialDecryptionResponse {
   bytes partial_decryption = 1;
+}
+
+// Data structures for share-based partial decryption
+message PartialDecryptionShareResponse {
+  string party_id = 1;
+  bytes share = 2; // serialized ring.Poly
+}
+
+// Encrypted partial-decryption share (two serialized ring.Poly at the ciphertext level)
+message EncryptedPartialDecryptionShareResponse {
+  string party_id = 1;
+  bytes h0 = 2; // c_i*s_i + phi_i + r_i0
+  bytes h1 = 3; // r_i1
 }

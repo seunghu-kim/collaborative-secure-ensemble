@@ -15,7 +15,7 @@ import (
 	"cnn/fmnist/go_inference/dataowner"
 	"cnn/fmnist/go_inference/server"
 
-	"github.com/oksuman/snu-mghe/mkckks"
+	"github.com/seunghu-kim/snu-mghe/mkckks"
 )
 
 type DropoutExperimentConfig struct {

@@ -9,14 +9,13 @@ import (
 
 func createExperimentConfigs() []ExperimentConfig {
 	return []ExperimentConfig{
-		{NumDataOwners: 1, NumTestSamples: 1, Distribution: ""},
-		// {NumDataOwners: 2, NumTestSamples: 100, Distribution: "balanced"},
+		{NumDataOwners: 2, NumTestSamples: 10, Distribution: "balanced"},
 		// {NumDataOwners: 2, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 2, NumTestSamples: 100, Distribution: "dirichlet0.5"},
-		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "balanced"},
+		{NumDataOwners: 5, NumTestSamples: 10, Distribution: "balanced"},
 		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 5, NumTestSamples: 100, Distribution: "dirichlet0.5"},
-		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "balanced"},
+		{NumDataOwners: 10, NumTestSamples: 10, Distribution: "balanced"},
 		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.1"},
 		// {NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.5"},
 		// {NumDataOwners: 20, NumTestSamples: 100, Distribution: "balanced"},
@@ -27,66 +26,66 @@ func createExperimentConfigs() []ExperimentConfig {
 
 func createDropoutConfigs() []DropoutExperimentConfig {
 	return []DropoutExperimentConfig{
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "balanced"},
-		// 	DropoutRate: 0.1,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "balanced"},
-		// 	DropoutRate: 0.3,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.1"},
-		// 	DropoutRate: 0.1,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.1"},
-		// 	DropoutRate: 0.3,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.5"},
-		// 	DropoutRate: 0.1,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.5"},
-		// 	DropoutRate: 0.3,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "balanced"},
-		// 	DropoutRate: 0.1,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "balanced"},
-		// 	DropoutRate: 0.3,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.1"},
-		// 	DropoutRate: 0.1,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.1"},
-		// 	DropoutRate: 0.3,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.5"},
-		// 	DropoutRate: 0.1,
-		// 	NumTrials:   1,
-		// },
-		// {
-		// 	BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.5"},
-		// 	DropoutRate: 0.3,
-		// 	NumTrials:   1,
-		// },
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "balanced"},
+			DropoutRate: 0.1,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "balanced"},
+			DropoutRate: 0.3,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.1"},
+			DropoutRate: 0.1,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.1"},
+			DropoutRate: 0.3,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.5"},
+			DropoutRate: 0.1,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 10, NumTestSamples: 100, Distribution: "dirichlet0.5"},
+			DropoutRate: 0.3,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "balanced"},
+			DropoutRate: 0.1,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "balanced"},
+			DropoutRate: 0.3,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.1"},
+			DropoutRate: 0.1,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.1"},
+			DropoutRate: 0.3,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.5"},
+			DropoutRate: 0.1,
+			NumTrials:   1,
+		},
+		{
+			BaseConfig:  ExperimentConfig{NumDataOwners: 20, NumTestSamples: 100, Distribution: "dirichlet0.5"},
+			DropoutRate: 0.3,
+			NumTrials:   1,
+		},
 	}
 }
 

@@ -324,5 +324,3 @@ Logit Soft Voting: %v
 	fmt.Println(output)
 	return nil
 }
-
-// go test -timeout 0 -v -run TestDropoutExperiments

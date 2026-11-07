@@ -8,7 +8,13 @@ service CSPService {
 }
 
 service DataOwnerService {
+    // Legacy noise-free RPC: disabled in the data owner (returns Unimplemented).
     rpc PerformPartialDecryption (PartialDecryptionRequest) returns (PartialDecryptionResponse) {}
+    // Raw-share RPC: disabled in the data owner (returns Unimplemented); kept for wire compatibility.
+    rpc PerformPartialDecryptionShare (PartialDecryptionRequest) returns (PartialDecryptionShareResponse) {}
+
+    // Encrypted share: (c_i*s_i + phi_i + r_i0, r_i1) with (r_i0, r_i1) a fresh Enc_pkC(0).
+    rpc PerformEncryptedPartialDecryptionShare (PartialDecryptionRequest) returns (EncryptedPartialDecryptionShareResponse) {}
 }
 
 message EnrollModelRequest {
@@ -22,9 +28,8 @@ message EnrollModelRequest {
     bytes public_key = 8;
     bytes relinearization_key = 9;
     repeated bytes rotation_keys = 10;
-    int64 serialization_start_time = 11; 
+    int64 serialization_start_time = 11;
 }
-
 
 message EnrollModelResponse {
     bool success = 1;
@@ -37,7 +42,7 @@ message InferenceRequest {
     bytes public_key = 3;
     bytes relinearization_key = 4;
     repeated bytes rotation_keys = 5;
-    int64 serialization_start_time = 6; 
+    int64 serialization_start_time = 6;
 }
 
 message InferenceResponse {
@@ -49,8 +54,21 @@ message PartialDecryptionRequest {
     bytes encrypted_result = 1;
     string party_id = 2;
     int64 serialization_start_time = 3;
+    bytes client_public_key = 4; // serialized pk_C, forwarded by the CSP from InferenceRequest.public_key
 }
 
 message PartialDecryptionResponse {
     bytes partial_decryption = 1;
+}
+
+message PartialDecryptionShareResponse {
+    string party_id = 1;
+    bytes share = 2;
+}
+
+// Encrypted partial-decryption share (two serialized ring.Poly at the ciphertext level)
+message EncryptedPartialDecryptionShareResponse {
+    string party_id = 1;
+    bytes h0 = 2; // c_i*s_i + phi_i + r_i0
+    bytes h1 = 3; // r_i1
 }

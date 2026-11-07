@@ -10,8 +10,8 @@ import (
 	"secure-ensemble/pkg/logistic"
 	"secure-ensemble/pkg/serialization"
 
-	"github.com/oksuman/snu-mghe/mkckks"
-	"github.com/oksuman/snu-mghe/mkrlwe"
+	"github.com/seunghu-kim/snu-mghe/mkckks"
+	"github.com/seunghu-kim/snu-mghe/mkrlwe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -105,7 +105,7 @@ func (c *Client) RequestInference(testData [][]float64) (*mkckks.Message, *mkckk
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// fmt.Printf("[Client] Starting inference request process...\n")
+	fmt.Printf("[Client] Starting inference request process...\n")
 
 	encryptStart := time.Now()
 	testDataBatched := logistic.CreateBatchedMatrix(testData, c.config)

@@ -1,58 +1,167 @@
-# secure-ensemble
-secure ensemble on locally trained model
+# Collaborative Inference With a Secure Ensemble
 
-## Setup
+This repository provides implementations for experimenting with secure ensemble based on multi-key homomorphic encryption. It includes simulation experiments for both logistic regression and CNN models.
+
+## Requirements
+
+* Go 1.22 or higher
+* Python 3.8 or higher (for pre-training)
+
+## Installation
+
 1. Clone the repository with submodules:
+
 ```bash
-git clone --recursive https://github.com/oksuman/collaborative-secure-ensemble.git
+git clone --recursive https://github.com/seunghu-kim/collaborative-secure-ensemble.git
+cd secure-ensemble
 ```
 
-2. Download dependencies:
+2. Install and tidy up dependencies:
+
 ```bash
+# For logistic regression experiments
+cd logistic_regression/go_inference
+go mod download
+go mod tidy
+
+# CNN experiments (repeat for each model)
+cd cnn/mnist/go_inference
+go mod download
+go mod tidy
+
+cd cnn/fmnist/go_inference
+go mod download
+go mod tidy
+
+cd cnn/cifar10/go_inference
+go mod download
+go mod tidy
+
+cd cnn/svhn/go_inference
+go mod download
+go mod tidy
+
+# For shared utility packages
+cd ../../../pkg
+go mod download
+go mod tidy
+
+cd ../snu-mghe
+go mod download
 go mod tidy
 ```
 
-## Requirements
-- Go 1.21 or higher
-- Dependencies:
-  - github.com/ldsec/lattigo/v2 v2.3.0
-  - github.com/SNUCP/snu-mghe (included as submodule)
-
 ## Project Structure
+
 ```
 .
-├── LICENSE
-├── README.md
-├── go.mod
-├── test.go
-└── snu-mghe/        # submodule for multi-key homomorphic encryption
+├── baseline/                # FedAvg and FedProx baseline experiments
+│   ├── cnn/                 # CNN baselines using FedGen [3] (submodule)
+│   └── logistic/            # Baseline logistic regression models
+├── cnn/                     # Secure inference experiments with CNNs
+├── logistic_regression/     # Secure inference experiments with logistic regression
+├── pkg/                     # Shared Go modules (e.g., activation functions, serialization)
+├── snu-mghe/                # Multi-key homomorphic encryption scheme [2] (submodule)
 ```
 
-## Note
-This project uses git submodules. If you clone without the `--recursive` flag, you'll need to run:
+### `cnn/`
+
+Secure ensemble inference for CNN models on:
+
+* MNIST
+* FMNIST
+* CIFAR10
+* SVHN
+
+Each dataset directory contains:
+
+* `py_pretrain/`: Model training scripts (Python)
+* `go_inference/`: Secure ensemble implementation and experiments (Go)
+
+Each experiment logs latency and accuracy results to `.txt` files.
+
+**To run experiments**, navigate to each experiment directory and execute:
+
 ```bash
-git submodule init
-git submodule update
+# CIFAR10
+cd cnn/cifar10/go_inference/experiment
+go test -v -timeout 0 -run TestCIFAR10Dropout
+go test -v -timeout 0 -run TestCIFAR10Ensemble
+
+# FMNIST
+cd cnn/fmnist/go_inference/experiment
+go test -v -timeout 0 -run TestFMNISTDropout
+go test -v -timeout 0 -run TestFMNISTEnsemble
+
+# MNIST
+cd cnn/mnist/go_inference/experiment
+go test -v -timeout 0 -run TestMNISTDropout
+go test -v -timeout 0 -run TestMNISTEnsemble
+
+# SVHN
+cd cnn/svhn/go_inference/experiment
+go test -v -timeout 0 -run TestSVHNEnsemble
 ```
 
-## Development Environment Setup
-If you need to set up a new development environment:
+### `logistic_regression/`
 
-1. Install Go 1.21 or higher
+Implements secure inference for logistic regression models.
+
+* `py_pretrain/`: Model training 
+* `go_inference/`: Secure ensemble implementation
+
+Each experiment logs latency and accuracy results to `.txt` files.
+
+**To run experiments**, navigate to the experiment directory and execute:
+
 ```bash
-# For Ubuntu/Debian
-wget https://go.dev/dl/go1.21.5.linux-amd64.tar.gz
-sudo rm -rf /usr/local/go
-sudo tar -C /usr/local -xzf go1.21.5.linux-amd64.tar.gz
+cd logistic_regression/go_inference/experiments
 
-# Add to ~/.bashrc or ~/.profile
-export PATH=$PATH:/usr/local/go/bin
+# Breast Cancer (WDBC)
+go test -timeout 0 -v -run TestInferenceWDBC
+
+# Heart Disease (HD)
+go test -timeout 0 -v -run TestInferenceHeartDisease
+
+# PIMA Diabetes (PID)
+go test -timeout 0 -v -run TestInferencePima
+
+# Run all tests
+go test -timeout 0 -v
 ```
 
-2. Verify installation
-```bash
-go version
-```
+### `baseline/`
 
----
-This repository implements secure ensemble methods on locally trained models using homomorphic encryption techniques.
+Baseline accuracy comparisons using FedAvg and FedProx. The `cnn/` subdirectory includes implementations sourced from the FedGen submodule, which provides FedAvg and FedProx for CNNs.
+
+FedGen GitHub: [https://github.com/zhuangdizhu/FedGen](https://github.com/zhuangdizhu/FedGen)
+
+### `pkg/`
+
+Shared Go modules used across logistic and CNN experiments:
+
+* `activation/`: Polynomial evaluation for approximated activations 
+* `logistic/`: Batched inference for logistic regression
+* `serialization/`: Key and ciphertext serialization
+
+### `snu-mghe/`
+
+Submodule for multi-key homomorphic encryption schemes.
+
+GitHub: [https://github.com/SNUCP/snu-mghe](https://github.com/SNUCP/snu-mghe)
+
+## References
+
+[1] H. Chen, W. Dai, M. Kim, and Y. Song, Efficient Multi-Key Homomorphic Encryption with Packed Ciphertexts with Application to Oblivious Neural Network Inference,  
+Proceedings of the 2019 ACM SIGSAC Conference on Computer and Communications Security (CCS), pp. 395–412, 2019.
+
+[2] T. Kim, H. Kwak, D. Lee, J. Seo, and Y. Song, Asymptotically Faster Multi-Key Homomorphic Encryption from Homomorphic Gadget Decomposition,  
+Proceedings of the 2023 ACM SIGSAC Conference on Computer and Communications Security (CCS), pp. 726–740, 2023.
+
+[3] Z. Zhu, J. Hong, and J. Zhou, Data-Free Knowledge Distillation for Heterogeneous Federated Learning,  
+Proceedings of the 38th International Conference on Machine Learning (ICML), pp. 12878–12889, 2021.
+
+
+## License
+
+See the [LICENSE](LICENSE) file for details.

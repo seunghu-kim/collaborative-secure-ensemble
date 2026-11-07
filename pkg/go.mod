@@ -3,8 +3,8 @@ module secure-ensemble/pkg
 go 1.22.0
 
 require (
+	github.com/seunghu-kim/snu-mghe v0.0.0-20250131102339-f5704e8909b8
 	github.com/ldsec/lattigo/v2 v2.3.0
-	github.com/oksuman/snu-mghe v0.0.0-20241205050523-c7e8a1e426e7
 )
 
 require (

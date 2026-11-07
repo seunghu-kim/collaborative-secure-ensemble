@@ -5,9 +5,9 @@ import (
 	"encoding/gob"
 	"fmt"
 
+	"github.com/seunghu-kim/snu-mghe/mkckks"
+	"github.com/seunghu-kim/snu-mghe/mkrlwe"
 	"github.com/ldsec/lattigo/v2/ring"
-	"github.com/oksuman/snu-mghe/mkckks"
-	"github.com/oksuman/snu-mghe/mkrlwe"
 )
 
 // CiphertextBytes represents the serialized form of a Ciphertext
@@ -268,4 +268,40 @@ func DeserializeVotingResults(data []byte, params mkckks.Parameters) (soft, logi
 	}
 
 	return soft, logit, variance, nil
+}
+
+// PolyBytes represents the serialized form of a ring.Poly
+type PolyBytes struct {
+	Value []byte
+}
+
+// SerializePoly serializes a ring.Poly
+func SerializePoly(p *ring.Poly) ([]byte, error) {
+	data := make([]byte, p.GetDataLen(true))
+	if _, err := p.WriteTo(data); err != nil {
+		return nil, fmt.Errorf("failed to serialize poly: %v", err)
+	}
+
+	polyBytes := &PolyBytes{Value: data}
+
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(polyBytes); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// DeserializePoly deserializes bytes into a ring.Poly
+func DeserializePoly(data []byte, ringQ *ring.Ring) (*ring.Poly, error) {
+	var polyBytes PolyBytes
+	if err := gob.NewDecoder(bytes.NewBuffer(data)).Decode(&polyBytes); err != nil {
+		return nil, err
+	}
+
+	p := ringQ.NewPoly()
+	if _, err := p.DecodePolyNew(polyBytes.Value); err != nil {
+		return nil, fmt.Errorf("failed to deserialize poly: %v", err)
+	}
+
+	return p, nil
 }

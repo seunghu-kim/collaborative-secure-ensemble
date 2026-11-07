@@ -3,8 +3,8 @@ module cnn/mnist/go_inference
 go 1.22.0
 
 require (
+	github.com/seunghu-kim/snu-mghe v0.0.0
 	github.com/ldsec/lattigo/v2 v2.3.0
-	github.com/oksuman/snu-mghe v0.0.0
 	google.golang.org/grpc v1.69.4
 	google.golang.org/protobuf v1.35.1
 	secure-ensemble/pkg v0.0.0
@@ -19,6 +19,6 @@ require (
 )
 
 replace (
-	github.com/oksuman/snu-mghe => ../../../snu-mghe
+	github.com/seunghu-kim/snu-mghe => ../../../snu-mghe
 	secure-ensemble/pkg => ../../../pkg
 )

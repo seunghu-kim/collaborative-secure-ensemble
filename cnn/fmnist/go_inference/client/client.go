@@ -13,8 +13,8 @@ import (
 	pb "cnn/fmnist/go_inference/proto"
 	ser "secure-ensemble/pkg/serialization"
 
-	"github.com/oksuman/snu-mghe/mkckks"
-	"github.com/oksuman/snu-mghe/mkrlwe"
+	"github.com/seunghu-kim/snu-mghe/mkckks"
+	"github.com/seunghu-kim/snu-mghe/mkrlwe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )

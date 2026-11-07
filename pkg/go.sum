@@ -1,3 +1,5 @@
+github.com/seunghu-kim/snu-mghe v0.0.0-20250131102339-f5704e8909b8 h1:ZjQbV3tqltkwZyDYJDxASP4J6czdxhGu6tFJJnDJPjI=
+github.com/seunghu-kim/snu-mghe v0.0.0-20250131102339-f5704e8909b8/go.mod h1:1ai7f8QVIa8yNnbbGb7kX09gkwX6vU+7afM4NsolCZA=
 github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ33E=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
@@ -8,8 +10,6 @@ github.com/kr/text v0.1.0/go.mod h1:4Jbv+DJW3UT/LiOwJeYQe1efqtUx/iVham/4vfdArNI=
 github.com/kr/text v0.2.0/go.mod h1:eLer722TekiGuMkidMxC/pM04lWEeraHUUmBw8l2grE=
 github.com/ldsec/lattigo/v2 v2.3.0 h1:5bG7CqH0dzkdnCf4bDGLkl+G3HrF4obV6flN7LMfrNc=
 github.com/ldsec/lattigo/v2 v2.3.0/go.mod h1:jYleMq+HJUUxe7s/FJLA5jGqlnOr42AOgqF8C5HGDD4=
-github.com/oksuman/snu-mghe v0.0.0-20241205050523-c7e8a1e426e7 h1:jB4iWW92nwCSMfRFAe0ly8MatRjhy4eEl1cjnCZi/1s=
-github.com/oksuman/snu-mghe v0.0.0-20241205050523-c7e8a1e426e7/go.mod h1:yBBLq75QkfllxwbXxCjAp1o5pggSmIDM3j4XXcbUYVI=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=

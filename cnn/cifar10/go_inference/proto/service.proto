@@ -1,57 +1,76 @@
 syntax = "proto3";
 package cifar10_ensemble;
-option go_package = "secure-ensemble/proto";
+option go_package = "cnn/cifar10/go_inference/proto";
 
 service CSPService {
-    rpc EnrollModel (EnrollModelRequest) returns (EnrollModelResponse) {}
-    rpc RequestInference (InferenceRequest) returns (InferenceResponse) {}
+  rpc EnrollModel (EnrollModelRequest) returns (EnrollModelResponse) {}
+  rpc RequestInference (InferenceRequest) returns (InferenceResponse) {}
 }
 
 service DataOwnerService {
-    rpc PerformPartialDecryption (PartialDecryptionRequest) returns (PartialDecryptionResponse) {}
+  // Legacy noise-free RPC: disabled in the data owner (returns Unimplemented).
+  rpc PerformPartialDecryption (PartialDecryptionRequest) returns (PartialDecryptionResponse) {}
+  // Raw-share RPC: disabled in the data owner (returns Unimplemented); kept for wire compatibility.
+  rpc PerformPartialDecryptionShare (PartialDecryptionRequest) returns (PartialDecryptionShareResponse) {}
+
+  // Encrypted share: (c_i*s_i + phi_i + r_i0, r_i1) with (r_i0, r_i1) a fresh Enc_pkC(0).
+  rpc PerformEncryptedPartialDecryptionShare (PartialDecryptionRequest) returns (EncryptedPartialDecryptionShareResponse) {}
 }
 
 message EnrollModelRequest {
-    string owner_id = 1;
-    repeated bytes conv1_weights = 2;
-    bytes conv1_bias = 3;
-    repeated bytes conv2_weights = 4;
-    bytes conv2_bias = 5;
-    repeated bytes fc1_weights = 6;
-    bytes fc1_bias = 7;
-    bytes fc2_weights = 8;
-    bytes fc2_bias = 9;
-    bytes public_key = 10;
-    bytes relinearization_key = 11;
-    repeated bytes rotation_keys = 12;
-    int64 request_start_time = 13;
+  string owner_id = 1;
+  repeated bytes conv1_weights = 2;
+  bytes conv1_bias = 3;
+  repeated bytes conv2_weights = 4;
+  bytes conv2_bias = 5;
+  repeated bytes fc1_weights = 6;
+  bytes fc1_bias = 7;
+  bytes fc2_weights = 8;
+  bytes fc2_bias = 9;
+  bytes public_key = 10;
+  bytes relinearization_key = 11;
+  repeated bytes rotation_keys = 12;
+  int64 request_start_time = 13;
 }
 
 message EnrollModelResponse {
-    bool success = 1;
-    string message = 2;
+  bool success = 1;
+  string message = 2;
 }
 
 message InferenceRequest {
-    string client_id = 1;
-    repeated bytes encrypted_input = 2;
-    bytes public_key = 3;
-    bytes relinearization_key = 4;
-    repeated bytes rotation_keys = 5;
-    int64 request_start_time = 6;
+  string client_id = 1;
+  repeated bytes encrypted_input = 2;
+  bytes public_key = 3;
+  bytes relinearization_key = 4;
+  repeated bytes rotation_keys = 5;
+  int64 request_start_time = 6;
 }
 
 message InferenceResponse {
-    bytes encrypted_result = 1;
-    int64 decryption_protocol_start_time = 2;
+  bytes encrypted_result = 1;
+  int64 decryption_protocol_start_time = 2;
 }
 
 message PartialDecryptionRequest {
-    bytes encrypted_result = 1;
-    string party_id = 2;
-    int64 request_start_time = 3;
+  bytes encrypted_result = 1;
+  string party_id = 2;
+  int64 request_start_time = 3;
+  bytes client_public_key = 4; // serialized pk_C, forwarded by the CSP from InferenceRequest.public_key
 }
 
 message PartialDecryptionResponse {
-    bytes partial_decryption = 1;
+  bytes partial_decryption = 1;
+}
+
+message PartialDecryptionShareResponse {
+  string party_id = 1;
+  bytes share = 2;
+}
+
+// Encrypted partial-decryption share (two serialized ring.Poly at the ciphertext level)
+message EncryptedPartialDecryptionShareResponse {
+  string party_id = 1;
+  bytes h0 = 2; // c_i*s_i + phi_i + r_i0
+  bytes h1 = 3; // r_i1
 }

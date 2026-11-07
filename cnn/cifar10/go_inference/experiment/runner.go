@@ -14,9 +14,9 @@ import (
 	"cnn/cifar10/go_inference/dataowner"
 	"cnn/cifar10/go_inference/server"
 
+	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"github.com/ldsec/lattigo/v2/ckks"
 	"github.com/ldsec/lattigo/v2/rlwe"
-	"github.com/oksuman/snu-mghe/mkckks"
 )
 
 type ExperimentConfig struct {

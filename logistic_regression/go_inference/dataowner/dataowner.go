@@ -8,11 +8,12 @@ import (
 	"time"
 
 	pb "logistic_regression/go_inference/proto"
+	"secure-ensemble/pkg/encshare"
 	"secure-ensemble/pkg/logistic"
 	"secure-ensemble/pkg/serialization"
 
-	"github.com/oksuman/snu-mghe/mkckks"
-	"github.com/oksuman/snu-mghe/mkrlwe"
+	"github.com/seunghu-kim/snu-mghe/mkckks"
+	"github.com/seunghu-kim/snu-mghe/mkrlwe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -36,6 +37,8 @@ type DataOwner struct {
 
 	// Crypto components
 	mkParams  mkckks.Parameters
+	flooding  mkrlwe.FloodingConfig   // partial-decryption noise; legacy by default
+	pkCache   encshare.PublicKeyCache // client public keys only (never zero encryptions)
 	evaluator *mkckks.Evaluator
 	encryptor *mkckks.Encryptor
 	config    logistic.BatchConfig
@@ -77,6 +80,7 @@ func NewDataOwner(ownerID, dataSet string, params mkckks.Parameters, config logi
 		ownerID:   ownerID,
 		dataSet:   dataSet,
 		mkParams:  params,
+		flooding:  mkrlwe.LegacyFloodingConfig(),
 		evaluator: mkckks.NewEvaluator(params),
 		encryptor: mkckks.NewEncryptor(params),
 		config:    config,
@@ -175,29 +179,39 @@ func (d *DataOwner) EnrollModel(weights, intercept []float64) error {
 	return nil
 }
 
-func (d *DataOwner) PerformPartialDecryption(ctx context.Context, req *pb.PartialDecryptionRequest) (*pb.PartialDecryptionResponse, error) {
-	computeStart := time.Now()
-	encResult, err := serialization.DeserializeCiphertext(req.EncryptedResult, d.mkParams)
-	if err != nil {
-		return nil, fmt.Errorf("failed to deserialize encrypted result: %v", err)
+// PerformEncryptedPartialDecryptionShare answers a decryption request with the
+// encrypted share (h0, h1) = (c_i*s_i + phi_i + r_i0, r_i1), (r_i0, r_i1) a fresh
+// encryption of zero under the client public key carried by the request
+// (forwarded by the CSP from the client's InferenceRequest; cached by hash).
+// The raw share, phi_i and the zero encryption are not returned or logged.
+// The raw-share RPC PerformPartialDecryptionShare is no longer implemented
+// (UnimplementedDataOwnerServiceServer answers codes.Unimplemented).
+func (d *DataOwner) PerformEncryptedPartialDecryptionShare(ctx context.Context, req *pb.PartialDecryptionRequest) (*pb.EncryptedPartialDecryptionShareResponse, error) {
+	d.mu.RLock()
+	sk, cfg := d.sk, d.flooding
+	d.mu.RUnlock()
+	if sk == nil {
+		return nil, fmt.Errorf("data owner %s has no key", d.ownerID)
 	}
-
-	decryptor := mkckks.NewDecryptor(d.mkParams)
-	decryptor.PartialDecrypt(encResult, d.sk)
-	d.timing.PartialDecryption = time.Since(computeStart)
-
-	resultBytes, err := serialization.SerializeCiphertext(encResult)
+	start := time.Now()
+	h0, h1, _, err := encshare.OwnerRespond(d.mkParams, cfg, sk, req.EncryptedResult, req.ClientPublicKey, &d.pkCache)
 	if err != nil {
-		return nil, fmt.Errorf("failed to serialize partial decryption: %v", err)
+		return nil, fmt.Errorf("encrypted share: %v", err)
 	}
+	elapsed := time.Since(start)
+	d.mu.Lock()
+	d.timing.PartialDecryption = elapsed
+	d.mu.Unlock()
 
-	return &pb.PartialDecryptionResponse{
-		PartialDecryption: resultBytes,
+	return &pb.EncryptedPartialDecryptionShareResponse{
+		PartyId: d.ownerID,
+		H0:      h0,
+		H1:      h1,
 	}, nil
 }
 
-func (s *DataOwnerServer) PerformPartialDecryption(ctx context.Context, req *pb.PartialDecryptionRequest) (*pb.PartialDecryptionResponse, error) {
-	return s.dataOwner.PerformPartialDecryption(ctx, req)
+func (s *DataOwnerServer) PerformEncryptedPartialDecryptionShare(ctx context.Context, req *pb.PartialDecryptionRequest) (*pb.EncryptedPartialDecryptionShareResponse, error) {
+	return s.dataOwner.PerformEncryptedPartialDecryptionShare(ctx, req)
 }
 
 func (d *DataOwner) StartServer(address string) (func(), error) {
@@ -236,4 +250,25 @@ func getRotations(config logistic.BatchConfig) []int {
 		rotations = append(rotations, (1<<i)*config.SamplePad)
 	}
 	return rotations
+}
+
+// SetFloodingConfig replaces the noise distribution used for partial-decryption
+// shares after validating it against the CKKS parameters. The default is
+// mkrlwe.LegacyFloodingConfig() (Gaussian sigma = 3.2, bound = 19), i.e. the
+// behaviour of the published experiments. Noise-free shares cannot be configured.
+func (d *DataOwner) SetFloodingConfig(cfg mkrlwe.FloodingConfig) error {
+	if err := cfg.Validate(d.mkParams.Parameters); err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.flooding = cfg
+	return nil
+}
+
+// FloodingConfig returns the current partial-decryption noise configuration.
+func (d *DataOwner) FloodingConfig() mkrlwe.FloodingConfig {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.flooding
 }

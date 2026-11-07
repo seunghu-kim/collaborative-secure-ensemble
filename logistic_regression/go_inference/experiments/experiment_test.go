@@ -22,8 +22,3 @@ func TestInferencePima(t *testing.T) {
 	}
 	RunDatasetExperiments(t, "pima")
 }
-
-// go test -timeout 0 -v -run TestInferenceWDBC
-// go test -timeout 0 -v -run TestInferenceHeartDisease
-// go test -timeout 0 -v -run TestInferencePima
-// go test -timeout 0 -v
