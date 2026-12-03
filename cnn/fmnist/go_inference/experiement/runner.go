@@ -333,3 +333,16 @@ func writeTimingInfo(file *os.File, timing common.TimingInfo) {
 	fmt.Fprintf(file, "Data Owner Transfer Time: %.6f ms\n",
 		float64(timing.DataOwnerTransferTime)/float64(time.Millisecond))
 }
+
+// ---------------------------------------------------------------------------
+// Exported for cmd/revrun (revision experiments).
+
+// RunnerRotations is the rotation set of setupParameters / the client and owners.
+func RunnerRotations() []int {
+	return []int{1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32,
+		34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64,
+		128, 256, 512, 1024, 2048, 4096}
+}
+
+// SetupParameters returns the parameters of the published experiments (profile "runner").
+func SetupParameters() mkckks.Parameters { return setupParameters() }

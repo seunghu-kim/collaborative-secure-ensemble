@@ -17,9 +17,9 @@ import (
 	"logistic_regression/go_inference/server"
 	"secure-ensemble/pkg/logistic"
 
-	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"github.com/ldsec/lattigo/v2/ckks"
 	"github.com/ldsec/lattigo/v2/rlwe"
+	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"google.golang.org/grpc"
 )
 
@@ -543,3 +543,20 @@ func runExperiment(t *testing.T, config ExperimentConfig) {
 	}
 	fmt.Println("✓ Results saved successfully")
 }
+
+// ---------------------------------------------------------------------------
+// Exported for cmd/revrun_lr (revision experiments).
+
+// DatasetBatchConfig returns the packing configuration of a dataset (wdbc, heart_disease, pima).
+func DatasetBatchConfig(name string) (logistic.BatchConfig, bool) {
+	c, ok := datasetConfigs[name]
+	return c, ok
+}
+
+// CryptoParams returns the CKKS parameters used by runExperiment for a dataset.
+func CryptoParams(dataset string) mkckks.Parameters {
+	return setupCryptoParams(ExperimentConfig{DataSet: dataset, BatchConfig: datasetConfigs[dataset]})
+}
+
+// Rotations returns the rotation set of a packing configuration.
+func Rotations(c logistic.BatchConfig) []int { return getRotations(c) }

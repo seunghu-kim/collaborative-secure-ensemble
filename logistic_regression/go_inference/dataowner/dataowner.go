@@ -10,12 +10,14 @@ import (
 	pb "logistic_regression/go_inference/proto"
 	"secure-ensemble/pkg/encshare"
 	"secure-ensemble/pkg/logistic"
+	"secure-ensemble/pkg/revexp"
 	"secure-ensemble/pkg/serialization"
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"github.com/seunghu-kim/snu-mghe/mkrlwe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 )
 
 type DataOwnerTiming struct {
@@ -53,6 +55,29 @@ type DataOwner struct {
 	cspClient pb.CSPServiceClient
 	timing    DataOwnerTiming
 	mu        sync.RWMutex
+
+	shares []revexp.OwnerShareTrace // share responses since the last DrainShares (LR: soft + logit per query)
+	enroll revexp.OwnerSetup
+}
+
+// DrainShares returns and clears the owner-side traces of the share responses served so far.
+func (d *DataOwner) DrainShares() []revexp.OwnerShareTrace {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := d.shares
+	d.shares = nil
+	return out
+}
+
+// EnrollTrace returns the one-time key generation / model enrolment cost.
+func (d *DataOwner) EnrollTrace() revexp.OwnerSetup {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	e := d.enroll
+	e.Owner = d.ownerID
+	e.KeyGenMs = revexp.Ms(d.timing.KeyGeneration)
+	e.ModelEncryptMs = revexp.Ms(d.timing.ModelEncryption)
+	return e
 }
 
 type DataOwnerServer struct {
@@ -138,6 +163,7 @@ func (d *DataOwner) EnrollModel(weights, intercept []float64) error {
 	d.timing.ModelEncryption = time.Since(encryptStart)
 
 	serializationStart := time.Now().UnixNano()
+	tser := time.Now()
 	encWeightsBytes, err := serialization.SerializeCiphertext(encWeights)
 	if err != nil {
 		return fmt.Errorf("failed to serialize weights: %v", err)
@@ -163,7 +189,7 @@ func (d *DataOwner) EnrollModel(weights, intercept []float64) error {
 		allRtkBytes = append(allRtkBytes, rtkBytes)
 	}
 
-	_, err = d.cspClient.EnrollModel(context.Background(), &pb.EnrollModelRequest{
+	req := &pb.EnrollModelRequest{
 		OwnerId:                d.ownerID,
 		EncryptedWeights:       encWeightsBytes,
 		EncryptedIntercept:     encInterceptBytes,
@@ -171,7 +197,17 @@ func (d *DataOwner) EnrollModel(weights, intercept []float64) error {
 		RelinearizationKey:     rlkBytes,
 		RotationKeys:           allRtkBytes,
 		SerializationStartTime: serializationStart,
-	})
+	}
+	d.enroll.SerializeMs = revexp.Ms(time.Since(tser))
+	d.enroll.ReqBytes = int64(proto.Size(req))
+	d.enroll.ModelBytes = int64(len(encWeightsBytes) + len(encInterceptBytes))
+	d.enroll.KeyBytes = int64(len(pkBytes) + len(rlkBytes))
+	for _, b := range allRtkBytes {
+		d.enroll.KeyBytes += int64(len(b))
+	}
+	trpc := time.Now()
+	_, err = d.cspClient.EnrollModel(context.Background(), req)
+	d.enroll.EnrollRPCMs = revexp.Ms(time.Since(trpc))
 	if err != nil {
 		return err
 	}
@@ -194,20 +230,24 @@ func (d *DataOwner) PerformEncryptedPartialDecryptionShare(ctx context.Context, 
 		return nil, fmt.Errorf("data owner %s has no key", d.ownerID)
 	}
 	start := time.Now()
-	h0, h1, _, err := encshare.OwnerRespond(d.mkParams, cfg, sk, req.EncryptedResult, req.ClientPublicKey, &d.pkCache)
+	h0, h1, tm, err := encshare.OwnerRespond(d.mkParams, cfg, sk, req.EncryptedResult, req.ClientPublicKey, &d.pkCache)
 	if err != nil {
 		return nil, fmt.Errorf("encrypted share: %v", err)
 	}
 	elapsed := time.Since(start)
-	d.mu.Lock()
-	d.timing.PartialDecryption = elapsed
-	d.mu.Unlock()
-
-	return &pb.EncryptedPartialDecryptionShareResponse{
+	resp := &pb.EncryptedPartialDecryptionShareResponse{
 		PartyId: d.ownerID,
 		H0:      h0,
 		H1:      h1,
-	}, nil
+	}
+	d.mu.Lock()
+	d.timing.PartialDecryption = elapsed
+	d.shares = append(d.shares, revexp.OwnerShareTrace{HandlerMs: revexp.Ms(elapsed), DeserializeMs: revexp.Ms(tm.Deserialize),
+		ShareMs: revexp.Ms(tm.Share), ZeroEncMs: revexp.Ms(tm.ZeroEnc), SerializeMs: revexp.Ms(tm.Serialize),
+		ReqBytes: int64(proto.Size(req)), RespBytes: int64(proto.Size(resp))})
+	d.mu.Unlock()
+
+	return resp, nil
 }
 
 func (s *DataOwnerServer) PerformEncryptedPartialDecryptionShare(ctx context.Context, req *pb.PartialDecryptionRequest) (*pb.EncryptedPartialDecryptionShareResponse, error) {

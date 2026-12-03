@@ -14,9 +14,9 @@ import (
 	"cnn/cifar10/go_inference/dataowner"
 	"cnn/cifar10/go_inference/server"
 
-	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"github.com/ldsec/lattigo/v2/ckks"
 	"github.com/ldsec/lattigo/v2/rlwe"
+	"github.com/seunghu-kim/snu-mghe/mkckks"
 )
 
 type ExperimentConfig struct {
@@ -312,3 +312,15 @@ func loadModelParams(modelPath string) (*common.ModelParams, error) {
 
 	return &modelParams, nil
 }
+
+// ---------------------------------------------------------------------------
+// Exported for cmd/revrun (revision experiments).
+
+// RunnerRotations is the rotation set of setupParameters / the client and owners.
+func RunnerRotations() []int {
+	return []int{16384, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 4096, 6144, 8192, 10240, 12288, 14336,
+		64, 128, 32640, 32704, 3072, 1, 2, 4, 8, 16, 32, 32767}
+}
+
+// SetupParameters returns the parameters of the published experiments (profile "runner").
+func SetupParameters() mkckks.Parameters { return setupParameters() }

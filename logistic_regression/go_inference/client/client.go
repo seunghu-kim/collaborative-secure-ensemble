@@ -8,12 +8,14 @@ import (
 
 	pb "logistic_regression/go_inference/proto"
 	"secure-ensemble/pkg/logistic"
+	"secure-ensemble/pkg/revexp"
 	"secure-ensemble/pkg/serialization"
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"github.com/seunghu-kim/snu-mghe/mkrlwe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 )
 
 type ClientTiming struct {
@@ -43,6 +45,59 @@ type Client struct {
 	cspClient pb.CSPServiceClient
 	mu        sync.RWMutex
 	timing    ClientTiming
+
+	// SendKeysPerQuery = true (default, legacy) sends pk/rlk/rotation keys with
+	// every request; RegisterKeys switches to one-time key registration.
+	SendKeysPerQuery bool
+	last             revexp.ClientTrace
+}
+
+// LastTrace returns the client-side measurements of the most recent request.
+func (c *Client) LastTrace() revexp.ClientTrace {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.last
+}
+
+func (c *Client) serializeKeys() (pk, rlk []byte, rtks [][]byte, n int64, err error) {
+	if pk, err = serialization.SerializePublicKey(c.pk); err != nil {
+		return
+	}
+	if rlk, err = serialization.SerializeRelinearizationKey(c.rlk); err != nil {
+		return
+	}
+	n = int64(len(pk) + len(rlk))
+	for _, rtk := range c.rtks {
+		b, e := serialization.SerializeRotationKey(rtk)
+		if e != nil {
+			err = e
+			return
+		}
+		rtks = append(rtks, b)
+		n += int64(len(b))
+	}
+	return
+}
+
+// RegisterKeys sends the client's evaluation keys once (a request without data)
+// and stops sending them with each request. It returns the one-time cost.
+func (c *Client) RegisterKeys() (revexp.ClientSetup, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pk, rlk, rtks, n, err := c.serializeKeys()
+	if err != nil {
+		return revexp.ClientSetup{}, err
+	}
+	req := &pb.InferenceRequest{ClientId: c.clientID, PublicKey: pk, RelinearizationKey: rlk, RotationKeys: rtks,
+		SerializationStartTime: time.Now().UnixNano()}
+	st := revexp.ClientSetup{ReqBytes: int64(proto.Size(req)), KeyBytes: n, KeyMode: "setup"}
+	t := time.Now()
+	if _, err := c.cspClient.RequestInference(context.Background(), req); err != nil {
+		return st, fmt.Errorf("key registration failed: %v", err)
+	}
+	st.RegisterMs = revexp.Ms(time.Since(t))
+	c.SendKeysPerQuery = false
+	return st, nil
 }
 
 func (c *Client) GetTiming() ClientTiming {
@@ -78,6 +133,8 @@ func NewClient(clientID, dataSet string, params mkckks.Parameters, config logist
 		decryptor:    mkckks.NewDecryptor(params),
 		cspClient:    pb.NewCSPServiceClient(conn),
 		rtks:         make(map[int]*mkrlwe.RotationKey),
+
+		SendKeysPerQuery: true,
 	}, nil
 }
 
@@ -104,8 +161,8 @@ func (c *Client) GenerateKeys() error {
 func (c *Client) RequestInference(testData [][]float64) (*mkckks.Message, *mkckks.Message, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	fmt.Printf("[Client] Starting inference request process...\n")
+	tAll := time.Now()
+	var tr revexp.ClientTrace
 
 	encryptStart := time.Now()
 	testDataBatched := logistic.CreateBatchedMatrix(testData, c.config)
@@ -113,45 +170,42 @@ func (c *Client) RequestInference(testData [][]float64) (*mkckks.Message, *mkckk
 	copy(testDataMsg.Value, testDataBatched)
 	encTestData := c.encryptor.EncryptMsgNew(testDataMsg, c.pk)
 	c.timing.DataEncryption = time.Since(encryptStart)
+	tr.EncodeEncryptMs = revexp.Ms(time.Since(encryptStart))
 
 	transferStart := time.Now()
-	pkBytes, err := serialization.SerializePublicKey(c.pk)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to serialize public key: %v", err)
-	}
-	rlkBytes, err := serialization.SerializeRelinearizationKey(c.rlk)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to serialize relinearization key: %v", err)
-	}
-	allRtkBytes := make([][]byte, 0)
-	for _, rtk := range c.rtks {
-		rtkBytes, err := serialization.SerializeRotationKey(rtk)
+	req := &pb.InferenceRequest{ClientId: c.clientID, SerializationStartTime: transferStart.UnixNano()}
+	if c.SendKeysPerQuery {
+		pkBytes, rlkBytes, allRtkBytes, n, err := c.serializeKeys()
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to serialize rotation key: %v", err)
+			return nil, nil, fmt.Errorf("failed to serialize keys: %v", err)
 		}
-		allRtkBytes = append(allRtkBytes, rtkBytes)
+		req.PublicKey, req.RelinearizationKey, req.RotationKeys = pkBytes, rlkBytes, allRtkBytes
+		tr.ReqKeyBytes = n
 	}
 	encDataBytes, err := serialization.SerializeCiphertext(encTestData)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to serialize test data: %v", err)
 	}
+	req.EncryptedData = encDataBytes
+	tr.SerializeMs = revexp.Ms(time.Since(transferStart))
+	tr.ReqInputBytes = int64(len(encDataBytes))
+	tr.ReqBytes = int64(proto.Size(req))
 
-	resp, err := c.cspClient.RequestInference(context.Background(), &pb.InferenceRequest{
-		ClientId:               c.clientID,
-		EncryptedData:          encDataBytes,
-		PublicKey:              pkBytes,
-		RelinearizationKey:     rlkBytes,
-		RotationKeys:           allRtkBytes,
-		SerializationStartTime: transferStart.UnixNano(),
-	})
+	tr0 := time.Now()
+	resp, err := c.cspClient.RequestInference(context.Background(), req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("inference request failed: %v", err)
 	}
+	tr.RPCWallMs = revexp.Ms(time.Since(tr0))
+	tr.RespBytes = int64(proto.Size(resp))
 
+	td := time.Now()
 	softVoting, logitSoftVoting, _, err := serialization.DeserializeVotingResults(resp.EncryptedResult, c.mkParams)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to deserialize voting results: %v", err)
 	}
+	tr.DeserializeMs = revexp.Ms(time.Since(td))
+	tr.OutLevel, tr.OutLogScale = logitSoftVoting.Level(), revexp.LogScale(logitSoftVoting)
 
 	skSet := mkrlwe.NewSecretKeySet()
 	skSet.AddSecretKey(c.sk)
@@ -163,9 +217,12 @@ func (c *Client) RequestInference(testData [][]float64) (*mkckks.Message, *mkckk
 	logitStart := time.Now()
 	logitResult := c.decryptor.Decrypt(logitSoftVoting, skSet)
 	c.timing.LogitSoftVotingDecryption = time.Since(logitStart)
+	tr.DecryptMs = revexp.Ms(time.Since(softStart)) // both results
 
 	totalDecryptionTime := time.Duration(time.Now().UnixNano() - resp.DecryptionStartTime)
 	c.timing.TotalDecryptionTime = totalDecryptionTime / 2
+	tr.TotalMs = revexp.Ms(time.Since(tAll))
+	c.last = tr
 
 	return softResult, logitResult, nil
 }

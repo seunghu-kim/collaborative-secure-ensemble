@@ -15,12 +15,14 @@ import (
 	"cnn/svhn/go_inference/common"
 	pb "cnn/svhn/go_inference/proto"
 	"secure-ensemble/pkg/encshare"
+	"secure-ensemble/pkg/revexp"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"github.com/seunghu-kim/snu-mghe/mkrlwe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 )
 
 type CSPTiming struct {
@@ -36,7 +38,7 @@ type CSPServer struct {
 	mu sync.RWMutex
 
 	mkParams  mkckks.Parameters
-	evaluator *mkckks.Evaluator
+	evaluator *revexp.CountingEvaluator // counts ct-ct / ct-pt multiplications, rotations, ...
 	encryptor *mkckks.Encryptor
 
 	timing          CSPTiming
@@ -50,6 +52,36 @@ type CSPServer struct {
 	dataOwnerConns   map[string]*grpc.ClientConn
 
 	storageDir string
+
+	// revision instrumentation (see pkg/revexp)
+	OwnerTimeout  time.Duration    // timeout of one owner share RPC (legacy: 5 s)
+	prof          *revexp.Profiler // per-layer profile of the current request (nil: off)
+	clientPKBytes []byte           // client pk (registered once in setup key mode), forwarded to owners
+	clientPK      *mkrlwe.PublicKey
+	clientRLK     *mkrlwe.RelinearizationKey
+	clientRTKs    []*mkrlwe.RotationKey
+	last          revexp.CSPTrace
+}
+
+// zeroCounter counts the CSP's encryptions of zero (encryptZero is a free function).
+var zeroCounter *revexp.CountingEvaluator
+
+// SetLayerProfile selects "none", "basic" (per-layer time/ops/levels) or "detailed" (+ Go heap).
+func (s *CSPServer) SetLayerProfile(mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if mode == "none" || mode == "" {
+		s.prof = nil
+		return
+	}
+	s.prof = &revexp.Profiler{Ev: s.evaluator, Enabled: true, Detailed: mode == "detailed"}
+}
+
+// LastTrace returns the CSP-side measurements of the most recent request.
+func (s *CSPServer) LastTrace() revexp.CSPTrace {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.last
 }
 
 type ownerKeySet struct {
@@ -66,15 +98,22 @@ func newOwnerKeySet(params mkckks.Parameters) *ownerKeySet {
 	}
 }
 
+// StorageDir is where the CSP keeps enrolled models and owner keys on disk
+// (legacy default "csp_disk" in the working directory).
+var StorageDir = "csp_disk"
+
 func NewCSPServer(params mkckks.Parameters) *CSPServer {
-	storageDir := "csp_disk"
+	storageDir := StorageDir
 	if err := os.MkdirAll(storageDir, 0755); err != nil {
 		panic(fmt.Sprintf("Failed to create storage directory: %v", err))
 	}
 
+	ev := revexp.NewCountingEvaluator(params)
+	zeroCounter = ev
 	return &CSPServer{
 		mkParams:         params,
-		evaluator:        mkckks.NewEvaluator(params),
+		evaluator:        ev,
+		OwnerTimeout:     5 * time.Second,
 		encryptor:        mkckks.NewEncryptor(params),
 		encryptedModels:  make(map[string]*common.EncryptedModel),
 		pkSet:            mkrlwe.NewPublicKeyKeySet(),
@@ -398,30 +437,58 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceRequest) (*pb.InferenceResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// fmt.Printf("[CSP] Noise Flooding Decryption Mode with parallellism\n")
+	hStart := time.Now()
+	tr := revexp.CSPTrace{InferencePerOwnerMs: map[string]float64{}, ModelLoadPerOwnerMs: map[string]float64{}}
 
 	transferLatency := time.Duration(time.Now().UnixNano() - req.RequestStartTime)
 	s.timing.ClientTransferStats.AddSample(transferLatency)
 
+	// Client keys: sent with every request (legacy) or once in a key-registration
+	// request without input (setup key mode). The deserialised key objects are
+	// kept and added to a fresh per-request key set, as the legacy code did with
+	// the keys of every request.
+	if len(req.PublicKey) > 0 {
+		tk := time.Now()
+		pk, err := ser.DeserializePublicKey(req.PublicKey, s.mkParams.Parameters)
+		if err != nil {
+			return nil, fmt.Errorf("failed to add client public key: %v", err)
+		}
+		rlk, err := ser.DeserializeRelinearizationKey(req.RelinearizationKey, s.mkParams.Parameters)
+		if err != nil {
+			return nil, fmt.Errorf("failed to add client relinearization key: %v", err)
+		}
+		rtks := make([]*mkrlwe.RotationKey, 0, len(req.RotationKeys))
+		for _, rtkBytes := range req.RotationKeys {
+			rtk, err := ser.DeserializeRotationKey(rtkBytes, s.mkParams.Parameters)
+			if err != nil {
+				return nil, fmt.Errorf("failed to add client rotation key: %v", err)
+			}
+			rtks = append(rtks, rtk)
+		}
+		s.clientPKBytes, s.clientPK, s.clientRLK, s.clientRTKs = req.PublicKey, pk, rlk, rtks
+		tr.KeyDeserializeMs = revexp.Ms(time.Since(tk))
+	}
+	if len(req.EncryptedInput) == 0 { // key registration only
+		return &pb.InferenceResponse{}, nil
+	}
+	if s.clientPK == nil {
+		return nil, fmt.Errorf("client keys are not registered")
+	}
+	clientPKBytes := s.clientPKBytes
+
 	clientKeys := newOwnerKeySet(s.mkParams)
+	clientKeys.pkSet.AddPublicKey(s.clientPK)
+	clientKeys.rlkSet.AddRelinearizationKey(s.clientRLK)
+	for _, rtk := range s.clientRTKs {
+		clientKeys.rtkSet.AddRotationKey(rtk)
+	}
 	defer func() {
 		clientKeys.pkSet = nil
 		clientKeys.rlkSet = nil
 		clientKeys.rtkSet = nil
 	}()
 
-	if err := ser.AddPublicKeyFromBytes(clientKeys.pkSet, req.PublicKey, s.mkParams.Parameters); err != nil {
-		return nil, fmt.Errorf("failed to add client public key: %v", err)
-	}
-	if err := ser.AddRelinKeyFromBytes(clientKeys.rlkSet, req.RelinearizationKey, s.mkParams.Parameters); err != nil {
-		return nil, fmt.Errorf("failed to add client relinearization key: %v", err)
-	}
-	for _, rtkBytes := range req.RotationKeys {
-		if err := ser.AddRotationKeyFromBytes(clientKeys.rtkSet, rtkBytes, s.mkParams.Parameters); err != nil {
-			return nil, fmt.Errorf("failed to add client rotation key: %v", err)
-		}
-	}
-
+	t := time.Now()
 	var encInput [6]*mkckks.Ciphertext
 	for i := 0; i < 6; i++ {
 		ct, err := ser.DeserializeCiphertext(req.EncryptedInput[i], s.mkParams)
@@ -430,7 +497,12 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		}
 		encInput[i] = ct
 	}
+	tr.InputDeserializeMs = revexp.Ms(time.Since(t))
 
+	c0 := s.evaluator.C
+	if s.prof != nil {
+		s.prof.Layers = nil
+	}
 	computeStart := time.Now()
 	inferenceStart := time.Now()
 
@@ -439,42 +511,15 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		ownerIDs = append(ownerIDs, ownerID)
 	}
 	sort.Strings(ownerIDs)
-
-	firstOwnerID := ownerIDs[0]
-	ownerKeys := newOwnerKeySet(s.mkParams)
-	if clientPK := clientKeys.pkSet.GetPublicKey("client"); clientPK != nil {
-		ownerKeys.pkSet.AddPublicKey(clientPK)
-	}
-	ownerKeys.rlkSet = clientKeys.rlkSet
-	ownerKeys.rtkSet = clientKeys.rtkSet
-
-	model, err := s.loadModelFromDisk(firstOwnerID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load model for owner %s: %v", firstOwnerID, err)
-	}
-	keys, err := s.loadKeysFromDisk(firstOwnerID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to load keys for owner %s: %v", firstOwnerID, err)
-	}
-	if err := ser.AddPublicKeyFromBytes(ownerKeys.pkSet, keys.PublicKey, s.mkParams.Parameters); err != nil {
-		return nil, fmt.Errorf("failed to add owner public key: %v", err)
-	}
-	if err := ser.AddRelinKeyFromBytes(ownerKeys.rlkSet, keys.RelinearizationKey, s.mkParams.Parameters); err != nil {
-		return nil, fmt.Errorf("failed to add owner relinearization key: %v", err)
-	}
-	for _, rtkBytes := range keys.RotationKeys {
-		if err := ser.AddRotationKeyFromBytes(ownerKeys.rtkSet, rtkBytes, s.mkParams.Parameters); err != nil {
-			return nil, fmt.Errorf("failed to add owner rotation key: %v", err)
-		}
+	if len(ownerIDs) == 0 {
+		return nil, fmt.Errorf("no data owner is connected")
 	}
 
-	ensembleResult := s.performInferenceWithKeys(encInput, model, ownerKeys)
-	model = nil
-	ownerKeys = nil
-	runtime.GC()
-
-	for _, ownerID := range ownerIDs[1:] {
-		ownerKeys = newOwnerKeySet(s.mkParams)
+	var ensembleResult *mkckks.Ciphertext
+	var ensembleMs float64
+	for _, ownerID := range ownerIDs {
+		tl := time.Now()
+		ownerKeys := newOwnerKeySet(s.mkParams)
 		if clientPK := clientKeys.pkSet.GetPublicKey("client"); clientPK != nil {
 			ownerKeys.pkSet.AddPublicKey(clientPK)
 		}
@@ -500,9 +545,21 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 				return nil, fmt.Errorf("failed to add owner rotation key: %v", err)
 			}
 		}
+		tr.ModelLoadPerOwnerMs[ownerID] = revexp.Ms(time.Since(tl))
 
+		ti := time.Now()
+		if s.prof != nil {
+			s.prof.Owner = ownerID
+		}
 		result := s.performInferenceWithKeys(encInput, model, ownerKeys)
-		ensembleResult = s.evaluator.AddNew(ensembleResult, result)
+		tr.InferencePerOwnerMs[ownerID] = revexp.Ms(time.Since(ti))
+		te := time.Now()
+		if ensembleResult == nil {
+			ensembleResult = result
+		} else {
+			ensembleResult = s.evaluator.AddNew(ensembleResult, result)
+		}
+		ensembleMs += revexp.Ms(time.Since(te))
 
 		result = nil
 		model = nil
@@ -517,20 +574,26 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 
 	s.timing.InferenceStats.AddSample(time.Since(inferenceStart))
 	s.timing.TotalComputeStats.AddSample(time.Since(computeStart))
+	tr.InferenceTotalMs = revexp.Ms(time.Since(inferenceStart)) // includes model/key loading from disk
+	tr.EnsembleMs = ensembleMs
+	tr.EvalLevel, tr.EvalLogScale, tr.EvalParties = ensembleResult.Level(), revexp.LogScale(ensembleResult), len(ensembleResult.Value)-1
 
 	decryptionStart := time.Now().UnixNano()
 	ctForAgg := ensembleResult.CopyNew()
 	ensembleResult = nil
 	runtime.GC()
 
+	t = time.Now()
 	ctBytes, err := ser.SerializeCiphertext(ctForAgg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize result: %v", err)
 	}
+	tr.SerializeEvalMs = revexp.Ms(time.Since(t))
+	tr.EvalCtBytes = int64(len(ctBytes))
 
 	// Encrypted-share decryption: each owner returns (h0, h1) under the client
-	// key, which the CSP forwards from this InferenceRequest (no extra round).
-	clientID, err := encshare.ClientKeyID(req.PublicKey)
+	// key, which the CSP forwards (no extra round).
+	clientID, err := encshare.ClientKeyID(clientPKBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -539,27 +602,37 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		id  string
 		res *pb.EncryptedPartialDecryptionShareResponse
 		err error
+		rpc revexp.OwnerRPC
 	}
 	wg := sync.WaitGroup{}
 	ch := make(chan out, len(ownerIDs))
 
+	stageStart := time.Now()
 	for _, ownerID := range ownerIDs {
 		wg.Add(1)
 		go func(oid string) {
 			defer wg.Done()
-			cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			cctx, cancel := context.WithTimeout(ctx, s.OwnerTimeout)
 			defer cancel()
-			resp, err := s.dataOwnerClients[oid].PerformEncryptedPartialDecryptionShare(cctx, &pb.PartialDecryptionRequest{
+			preq := &pb.PartialDecryptionRequest{
 				EncryptedResult:  ctBytes,
 				PartyId:          oid,
 				RequestStartTime: time.Now().UnixNano(),
-				ClientPublicKey:  req.PublicKey,
-			})
-			ch <- out{id: oid, res: resp, err: err}
+				ClientPublicKey:  clientPKBytes,
+			}
+			r := revexp.OwnerRPC{Owner: oid, ReqBytes: int64(proto.Size(preq))}
+			ts := time.Now()
+			resp, err := s.dataOwnerClients[oid].PerformEncryptedPartialDecryptionShare(cctx, preq)
+			r.RPCWallMs = revexp.Ms(time.Since(ts))
+			if err == nil {
+				r.RespBytes = int64(proto.Size(resp))
+			}
+			ch <- out{id: oid, res: resp, err: err, rpc: r}
 		}(ownerID)
 	}
 	wg.Wait()
 	close(ch)
+	tr.OwnerStageWallMs = revexp.Ms(time.Since(stageStart))
 
 	responses := make(map[string]encshare.Response, len(ownerIDs))
 	for v := range ch {
@@ -567,18 +640,31 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 			return nil, fmt.Errorf("encrypted share request failed from %s: %v", v.id, v.err)
 		}
 		responses[v.id] = encshare.Response{H0: v.res.H0, H1: v.res.H1}
+		tr.Owners = append(tr.Owners, v.rpc)
 	}
+	sort.Slice(tr.Owners, func(i, j int) bool { return tr.Owners[i].Owner < tr.Owners[j].Owner })
 
 	// (c0 + sum h_i0, cC + sum h_i1); the client component cC is preserved
+	t = time.Now()
 	ctForAgg, err = encshare.Aggregate(s.mkParams, ctForAgg, responses, clientID)
 	if err != nil {
 		return nil, fmt.Errorf("share aggregation: %v", err)
 	}
+	tr.AggregateMs = revexp.Ms(time.Since(t))
+	tr.AggLevel = ctForAgg.Level()
 
+	t = time.Now()
 	resultBytes, err := ser.SerializeCiphertext(ctForAgg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize results: %v", err)
 	}
+	tr.SerializeResultMs = revexp.Ms(time.Since(t))
+	tr.Ops = s.evaluator.C.Sub(c0)
+	if s.prof != nil {
+		tr.Layers = append([]revexp.LayerProfile(nil), s.prof.Layers...)
+	}
+	tr.HandlerMs = revexp.Ms(time.Since(hStart))
+	s.last = tr
 
 	return &pb.InferenceResponse{
 		EncryptedResult:             resultBytes,
@@ -664,7 +750,7 @@ func (s *CSPServer) DisconnectAllDataOwners() error {
 func conv1Operation(input [6]*mkckks.Ciphertext,
 	weightEncodings [6]*mkckks.Ciphertext,
 	biasEncoding *mkckks.Ciphertext,
-	evaluator *mkckks.Evaluator,
+	evaluator *revexp.CountingEvaluator,
 	rlkSet *mkrlwe.RelinearizationKeySet,
 	rtkSet *mkrlwe.RotationKeySet) (*mkckks.Ciphertext, error) {
 
@@ -697,7 +783,7 @@ func conv1Operation(input [6]*mkckks.Ciphertext,
 func conv2Operation(input *mkckks.Ciphertext,
 	weightEncodings [64]*mkckks.Ciphertext,
 	biasEncoding *mkckks.Ciphertext,
-	evaluator *mkckks.Evaluator,
+	evaluator *revexp.CountingEvaluator,
 	encryptor *mkckks.Encryptor,
 	pkSet *mkrlwe.PublicKeySet,
 	rlkSet *mkrlwe.RelinearizationKeySet,
@@ -755,7 +841,7 @@ func conv2Operation(input *mkckks.Ciphertext,
 func fc1Operation(input *mkckks.Ciphertext,
 	weightEncodings [16]*mkckks.Ciphertext,
 	biasEncoding *mkckks.Ciphertext,
-	evaluator *mkckks.Evaluator,
+	evaluator *revexp.CountingEvaluator,
 	encryptor *mkckks.Encryptor,
 	pkSet *mkrlwe.PublicKeySet,
 	rlkSet *mkrlwe.RelinearizationKeySet,
@@ -815,7 +901,7 @@ func fc1Operation(input *mkckks.Ciphertext,
 func fc2Operation(input *mkckks.Ciphertext,
 	weightEncoding *mkckks.Ciphertext,
 	biasEncoding *mkckks.Ciphertext,
-	evaluator *mkckks.Evaluator,
+	evaluator *revexp.CountingEvaluator,
 	encryptor *mkckks.Encryptor,
 	rlkSet *mkrlwe.RelinearizationKeySet,
 	rtkSet *mkrlwe.RotationKeySet,
@@ -846,6 +932,9 @@ func fc2Operation(input *mkckks.Ciphertext,
 }
 
 func encryptZero(params mkckks.Parameters, encryptor *mkckks.Encryptor, pkSet *mkrlwe.PublicKeySet, id string) *mkckks.Ciphertext {
+	if zeroCounter != nil {
+		zeroCounter.CountEncZero()
+	}
 	zeroMsg := mkckks.NewMessage(params)
 	for i := 0; i < zeroMsg.Slots(); i++ {
 		zeroMsg.Value[i] = complex(0.0, 0)
@@ -1031,16 +1120,30 @@ func (s *CSPServer) loadKeysFromDisk(ownerID string) (*common.StoredKeys, error)
 }
 
 func (s *CSPServer) performInferenceWithKeys(input [6]*mkckks.Ciphertext, model *common.EncryptedModel, keys *ownerKeySet) *mkckks.Ciphertext {
+	end := s.prof.Begin("conv1", input[0])
 	conv1Out, _ := conv1Operation(input, model.Conv1Weights, model.Conv1Bias, s.evaluator, keys.rlkSet, keys.rtkSet)
+	end(conv1Out)
+	end = s.prof.Begin("square1", conv1Out)
 	quad1Out := s.evaluator.MulRelinNew(conv1Out, conv1Out, keys.rlkSet)
+	end(quad1Out)
 
+	end = s.prof.Begin("conv2", quad1Out)
 	conv2Out, _ := conv2Operation(quad1Out, model.Conv2Weights, model.Conv2Bias, s.evaluator, s.encryptor, keys.pkSet, keys.rlkSet, keys.rtkSet, s.mkParams)
+	end(conv2Out)
+	end = s.prof.Begin("square2", conv2Out)
 	quad2Out := s.evaluator.MulRelinNew(conv2Out, conv2Out, keys.rlkSet)
+	end(quad2Out)
 
+	end = s.prof.Begin("fc1", quad2Out)
 	fc1Out, _ := fc1Operation(quad2Out, model.FC1Weights, model.FC1Bias, s.evaluator, s.encryptor, keys.pkSet, keys.rlkSet, keys.rtkSet, s.mkParams)
+	end(fc1Out)
+	end = s.prof.Begin("square3", fc1Out)
 	fc1Activated := s.evaluator.MulRelinNew(fc1Out, fc1Out, keys.rlkSet)
+	end(fc1Activated)
 
+	end = s.prof.Begin("fc2", fc1Activated)
 	result, _ := fc2Operation(fc1Activated, model.FC2Weights, model.FC2Bias, s.evaluator, s.encryptor, keys.rlkSet, keys.rtkSet, s.mkParams)
+	end(result)
 
 	return result
 }

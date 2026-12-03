@@ -10,12 +10,14 @@ import (
 	"cnn/mnist/go_inference/common"
 	pb "cnn/mnist/go_inference/proto"
 	"secure-ensemble/pkg/encshare"
+	"secure-ensemble/pkg/revexp"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"github.com/seunghu-kim/snu-mghe/mkrlwe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 )
 
 type DataOwnerTiming struct {
@@ -40,6 +42,27 @@ type DataOwner struct {
 	cspClient pb.CSPServiceClient
 	timing    DataOwnerTiming
 	mu        sync.RWMutex
+
+	lastShare revexp.OwnerShareTrace
+	enroll    revexp.OwnerSetup
+}
+
+// LastShare returns the owner-side cost of the most recent share response.
+func (d *DataOwner) LastShare() revexp.OwnerShareTrace {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.lastShare
+}
+
+// EnrollTrace returns the one-time key generation / model enrolment cost.
+func (d *DataOwner) EnrollTrace() revexp.OwnerSetup {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	e := d.enroll
+	e.Owner = d.ownerID
+	e.KeyGenMs = revexp.Ms(d.timing.KeyGenStats.Mean)
+	e.ModelEncryptMs = revexp.Ms(d.timing.ModelEncryptionStats.Mean)
+	return e
 }
 
 func (d *DataOwner) GetOwnerID() string {
@@ -166,6 +189,7 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 	d.timing.ModelEncryptionStats.AddSample(time.Since(encryptStart))
 
 	serializationStart := time.Now().UnixNano()
+	tser := time.Now()
 	fc1WeightsBytes := make([][]byte, 8)
 	for i := 0; i < 8; i++ {
 		bytes, err := ser.SerializeCiphertext(fc1WeightsCipher[i])
@@ -209,7 +233,7 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 		allRtkBytes = append(allRtkBytes, rtkBytes)
 	}
 
-	_, err = d.cspClient.EnrollModel(context.Background(), &pb.EnrollModelRequest{
+	req := &pb.EnrollModelRequest{
 		OwnerId:                d.ownerID,
 		Fc1Weights:             fc1WeightsBytes,
 		Fc1Bias:                fc1BiasBytes,
@@ -219,7 +243,20 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 		RelinearizationKey:     rlkBytes,
 		RotationKeys:           allRtkBytes,
 		SerializationStartTime: serializationStart,
-	})
+	}
+	d.enroll.SerializeMs = revexp.Ms(time.Since(tser))
+	d.enroll.ReqBytes = int64(proto.Size(req))
+	d.enroll.ModelBytes = int64(len(fc1BiasBytes) + len(fc2WeightsBytes) + len(fc2BiasBytes))
+	for _, b := range fc1WeightsBytes {
+		d.enroll.ModelBytes += int64(len(b))
+	}
+	d.enroll.KeyBytes = int64(len(pkBytes) + len(rlkBytes))
+	for _, b := range allRtkBytes {
+		d.enroll.KeyBytes += int64(len(b))
+	}
+	trpc := time.Now()
+	_, err = d.cspClient.EnrollModel(context.Background(), req)
+	d.enroll.EnrollRPCMs = revexp.Ms(time.Since(trpc))
 
 	return err
 }
@@ -290,18 +327,22 @@ func (d *DataOwner) PerformEncryptedPartialDecryptionShare(ctx context.Context, 
 		return nil, fmt.Errorf("data owner %s has no key", d.ownerID)
 	}
 	start := time.Now()
-	h0, h1, _, err := encshare.OwnerRespond(d.mkParams, cfg, sk, req.EncryptedResult, req.ClientPublicKey, &d.pkCache)
+	h0, h1, tm, err := encshare.OwnerRespond(d.mkParams, cfg, sk, req.EncryptedResult, req.ClientPublicKey, &d.pkCache)
 	if err != nil {
 		return nil, fmt.Errorf("encrypted share: %v", err)
 	}
 	elapsed := time.Since(start)
 	d.timing.PartialDecryptionTime = elapsed
 
-	return &pb.EncryptedPartialDecryptionShareResponse{
+	resp := &pb.EncryptedPartialDecryptionShareResponse{
 		PartyId: d.ownerID,
 		H0:      h0,
 		H1:      h1,
-	}, nil
+	}
+	d.lastShare = revexp.OwnerShareTrace{HandlerMs: revexp.Ms(elapsed), DeserializeMs: revexp.Ms(tm.Deserialize),
+		ShareMs: revexp.Ms(tm.Share), ZeroEncMs: revexp.Ms(tm.ZeroEnc), SerializeMs: revexp.Ms(tm.Serialize),
+		ReqBytes: int64(proto.Size(req)), RespBytes: int64(proto.Size(resp))}
+	return resp, nil
 }
 
 func (s *DataOwnerServer) PerformEncryptedPartialDecryptionShare(ctx context.Context, req *pb.PartialDecryptionRequest) (*pb.EncryptedPartialDecryptionShareResponse, error) {

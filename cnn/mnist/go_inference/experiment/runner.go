@@ -11,9 +11,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"github.com/ldsec/lattigo/v2/ckks"
+	"github.com/ldsec/lattigo/v2/ring"
 	"github.com/ldsec/lattigo/v2/rlwe"
+	"github.com/seunghu-kim/snu-mghe/mkckks"
 )
 
 type ExperimentConfig struct {
@@ -470,4 +471,41 @@ func getPredictedClass(scores []float64) int {
 		}
 	}
 	return predictedClass
+}
+
+// ---------------------------------------------------------------------------
+// Exported for cmd/revrun (revision experiments).
+
+// RunnerRotations is the rotation set of setupParameters / the client and owners.
+func RunnerRotations() []int {
+	return []int{1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32,
+		34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62, 64,
+		128, 256, 512, 1024, 2048, 4096}
+}
+
+// ProfileParameters returns the CKKS parameters of a named profile:
+//
+//	runner : setupParameters() above (the parameters of the published experiments)
+//	N15-D60: N = 2^15, LogSlots = 13, 1 base + 6 rescale primes of 60 bits, Delta = 2^60,
+//	         2 special primes (the test-only profile MNIST-N15-D60 of flooding_scale_test.go)
+func ProfileParameters(name string) (mkckks.Parameters, error) {
+	switch name {
+	case "runner":
+		return setupParameters(), nil
+	case "N15-D60":
+		n2 := 1 << 16
+		p61 := ring.GenerateNTTPrimesP(61, n2, 3)
+		lit := ckks.ParametersLiteral{LogN: 15, LogSlots: 13,
+			Q: append([]uint64{p61[2]}, ring.GenerateNTTPrimesQ(60, n2, 6)...), P: p61[:2], Scale: 1 << 60, Sigma: rlwe.DefaultSigma}
+		p, err := ckks.NewParametersFromLiteral(lit)
+		if err != nil {
+			return mkckks.Parameters{}, err
+		}
+		mk := mkckks.NewParameters(p)
+		for _, rot := range RunnerRotations() {
+			mk.AddCRS(rot)
+		}
+		return mk, nil
+	}
+	return mkckks.Parameters{}, fmt.Errorf("unknown MNIST profile %q (runner, N15-D60)", name)
 }

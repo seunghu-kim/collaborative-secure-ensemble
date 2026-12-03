@@ -107,3 +107,12 @@ Icon?
 .vs/
 *.sublime-workspace
 *.sublime-project
+# Claude-related files (local only)
+claude_reports/
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+
+# revision experiment data and outputs (large, local)
+revision/data/
+revision/outputs/

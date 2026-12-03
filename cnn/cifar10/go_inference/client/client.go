@@ -12,12 +12,14 @@ import (
 
 	"cnn/cifar10/go_inference/common"
 	pb "cnn/cifar10/go_inference/proto"
+	"secure-ensemble/pkg/revexp"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"github.com/seunghu-kim/snu-mghe/mkrlwe"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
 )
 
 type ClientTiming struct {
@@ -42,6 +44,59 @@ type Client struct {
 	cspClient pb.CSPServiceClient
 	mu        sync.RWMutex
 	timing    ClientTiming
+
+	// SendKeysPerQuery = true (default, legacy) sends pk/rlk/rotation keys with
+	// every request; RegisterKeys switches to one-time key registration.
+	SendKeysPerQuery bool
+	last             revexp.ClientTrace
+}
+
+// LastTrace returns the client-side measurements of the most recent query.
+func (c *Client) LastTrace() revexp.ClientTrace {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.last
+}
+
+func (c *Client) serializeKeys() (pk, rlk []byte, rtks [][]byte, n int64, err error) {
+	if pk, err = ser.SerializePublicKey(c.pk); err != nil {
+		return
+	}
+	if rlk, err = ser.SerializeRelinearizationKey(c.rlk); err != nil {
+		return
+	}
+	n = int64(len(pk) + len(rlk))
+	for _, rtk := range c.rtks {
+		b, e := ser.SerializeRotationKey(rtk)
+		if e != nil {
+			err = e
+			return
+		}
+		rtks = append(rtks, b)
+		n += int64(len(b))
+	}
+	return
+}
+
+// RegisterKeys sends the client's evaluation keys once (a request without
+// input) and stops sending them with each query. It returns the one-time cost.
+func (c *Client) RegisterKeys() (revexp.ClientSetup, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pk, rlk, rtks, n, err := c.serializeKeys()
+	if err != nil {
+		return revexp.ClientSetup{}, err
+	}
+	req := &pb.InferenceRequest{ClientId: c.clientID, PublicKey: pk, RelinearizationKey: rlk, RotationKeys: rtks,
+		RequestStartTime: time.Now().UnixNano()}
+	st := revexp.ClientSetup{ReqBytes: int64(proto.Size(req)), KeyBytes: n, KeyMode: "setup"}
+	t := time.Now()
+	if _, err := c.cspClient.RequestInference(context.Background(), req); err != nil {
+		return st, fmt.Errorf("key registration failed: %v", err)
+	}
+	st.RegisterMs = revexp.Ms(time.Since(t))
+	c.SendKeysPerQuery = false
+	return st, nil
 }
 
 func (c *Client) GetTiming() ClientTiming {
@@ -72,6 +127,8 @@ func NewClient(clientID string, params mkckks.Parameters, cspAddr string) (*Clie
 		decryptor: mkckks.NewDecryptor(params),
 		cspClient: pb.NewCSPServiceClient(conn),
 		rtks:      make(map[int]*mkrlwe.RotationKey),
+
+		SendKeysPerQuery: true,
 	}, nil
 }
 
@@ -152,6 +209,8 @@ func (c *Client) LoadTestData(index int) ([]float64, int, error) {
 func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	tAll := time.Now()
+	var tr revexp.ClientTrace
 
 	encryptStart := time.Now()
 	encInput, err := c.encryptInput(input)
@@ -159,24 +218,17 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 		return nil, fmt.Errorf("failed to encrypt input: %v", err)
 	}
 	c.timing.DataEncryptionStats.AddSample(time.Since(encryptStart))
+	tr.EncodeEncryptMs = revexp.Ms(time.Since(encryptStart))
 
-	pkBytes, err := ser.SerializePublicKey(c.pk)
-	if err != nil {
-		return nil, fmt.Errorf("failed to serialize public key: %v", err)
-	}
-
-	rlkBytes, err := ser.SerializeRelinearizationKey(c.rlk)
-	if err != nil {
-		return nil, fmt.Errorf("failed to serialize relinearization key: %v", err)
-	}
-
-	allRtkBytes := make([][]byte, 0, len(c.rtks))
-	for _, rtk := range c.rtks {
-		rtkBytes, err := ser.SerializeRotationKey(rtk)
+	ts := time.Now()
+	req := &pb.InferenceRequest{ClientId: c.clientID}
+	if c.SendKeysPerQuery {
+		pkBytes, rlkBytes, allRtkBytes, n, err := c.serializeKeys()
 		if err != nil {
-			return nil, fmt.Errorf("failed to serialize rotation key: %v", err)
+			return nil, fmt.Errorf("failed to serialize keys: %v", err)
 		}
-		allRtkBytes = append(allRtkBytes, rtkBytes)
+		req.PublicKey, req.RelinearizationKey, req.RotationKeys = pkBytes, rlkBytes, allRtkBytes
+		tr.ReqKeyBytes = n
 	}
 
 	encInputBytes := make([][]byte, 6)
@@ -186,21 +238,22 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 			return nil, fmt.Errorf("failed to serialize encrypted input: %v", err)
 		}
 		encInputBytes[i] = bytes
+		tr.ReqInputBytes += int64(len(bytes))
 		encInput[i] = nil
 	}
 	runtime.GC()
+	req.EncryptedInput = encInputBytes
+	req.RequestStartTime = time.Now().UnixNano()
+	tr.SerializeMs = revexp.Ms(time.Since(ts))
+	tr.ReqBytes = int64(proto.Size(req))
 
-	resp, err := c.cspClient.RequestInference(context.Background(), &pb.InferenceRequest{
-		ClientId:           c.clientID,
-		EncryptedInput:     encInputBytes,
-		PublicKey:          pkBytes,
-		RelinearizationKey: rlkBytes,
-		RotationKeys:       allRtkBytes,
-		RequestStartTime:   time.Now().UnixNano(),
-	})
+	tr0 := time.Now()
+	resp, err := c.cspClient.RequestInference(context.Background(), req)
 	if err != nil {
 		return nil, fmt.Errorf("inference request failed: %v", err)
 	}
+	tr.RPCWallMs = revexp.Ms(time.Since(tr0))
+	tr.RespBytes = int64(proto.Size(resp))
 
 	decryptStart := time.Now()
 	c.timing.TotalDecryptionStats.AddSample(time.Duration(decryptStart.UnixNano() - resp.DecryptionProtocolStartTime))
@@ -209,7 +262,10 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to deserialize result: %v", err)
 	}
+	tr.DeserializeMs = revexp.Ms(time.Since(decryptStart))
+	tr.OutLevel, tr.OutLogScale = encResult.Level(), revexp.LogScale(encResult)
 
+	td := time.Now()
 	skSet := mkrlwe.NewSecretKeySet()
 	skSet.AddSecretKey(c.sk)
 	result := c.decryptor.Decrypt(encResult, skSet)
@@ -217,15 +273,42 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 
 	encResult = nil
 	skSet = nil
-	runtime.GC()
 
 	scores := make([]float64, 10)
 	for i := 0; i < 5; i++ {
 		scores[i*2] = real(result.Value[i*4096])
 		scores[i*2+1] = real(result.Value[i*4096+1])
 	}
+	tr.DecryptMs = revexp.Ms(time.Since(td))
+	tr.TotalMs = revexp.Ms(time.Since(tAll))
+	c.last = tr
+	runtime.GC()
 
 	return scores, nil
+}
+
+// EncodeInput maps a normalised CHW image (3*32*32 values, channel-major as in
+// the query file and in <ds>_test.csv) to the packed input of RequestInference;
+// it is exactly what LoadTestData does after parsing a CSV row.
+func EncodeInput(chw []float64) ([]float64, error) {
+	if len(chw) != 3*32*32 {
+		return nil, fmt.Errorf("expected 3072 values, got %d", len(chw))
+	}
+	image := [3][32][32]float64{}
+	idx := 0
+	for ch := 0; ch < 3; ch++ {
+		for i := 0; i < 32; i++ {
+			for j := 0; j < 32; j++ {
+				image[ch][i][j] = chw[idx]
+				idx++
+			}
+		}
+	}
+	flat := make([]float64, 0)
+	for _, vec := range encodeImage(image) {
+		flat = append(flat, vec...)
+	}
+	return flat, nil
 }
 
 func (c *Client) encryptInput(input []float64) ([6]*mkckks.Ciphertext, error) {

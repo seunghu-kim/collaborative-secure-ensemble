@@ -1,0 +1,8 @@
+# Versions used for the verified pipeline (Mac: Python 3.10.15). On the GPU server install the CUDA
+# build of the same torch/torchvision first (see README), then: pip install -r requirements.txt
+torch==2.5.1
+torchvision==0.20.1
+numpy==1.26.4
+pandas==2.2.3
+scipy==1.14.1
+pytest
