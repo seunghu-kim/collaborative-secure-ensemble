@@ -243,6 +243,10 @@ def cmd_compare(a):
     df = pd.DataFrame(rows)
     df.to_csv(os.path.join(rd, "comparison.csv"), index=False)
     E = np.stack(errs)
+    # integrity failures (wrong input bytes or label) invalidate a sample; a plaintext/HE argmax disagreement on a
+    # correct input is an experimental result and is counted, not treated as a failure
+    integ = df[(~df.input_sha_match) | (df.label != df.label_go)]
+    disagree = df[df.argmax_agree == 0]
     mism = df[(df.argmax_agree == 0) | (~df.input_sha_match) | (df.label != df.label_go)]
     summ = {"run_dir": rd, "dataset": ds, "owners": man["owners"], "k_completed": len(order),
             "k_requested": man["k"], "acc_plain": float(df.correct_plain.mean() * 100),
@@ -250,18 +254,24 @@ def cmd_compare(a):
             "argmax_total": int(len(df)), "logit_mae": float(E.mean()), "logit_rmse": float(np.sqrt((E ** 2).mean())),
             "logit_max_abs_err": float(E.max()), "input_sha_all_match": bool(df.input_sha_match.all()),
             "labels_all_match": bool((df.label == df.label_go).all()),
+            "argmax_disagree_indices": disagree["index"].tolist(), "integrity_failure_indices": integ["index"].tolist(),
             "plaintext_reference": "float64 numpy forward of the same Go JSON checkpoints, logits summed over the owner set",
             "ckks": man.get("ckks"), "flooding": man.get("flooding"), "code_version": man.get("code_version"),
+            "numerics": man.get("numerics"), "memory": man.get("memory"), "index_offset": man.get("index_offset", 0),
             "source": "new encrypted-share protocol subset measurement", "created": C.now()}
     C.write_json(os.path.join(rd, "comparison_summary.json"), summ)
     rerun = None
     if len(mism):
         rerun = (f"{man.get('runner_cmd', '<runner>')} --indices {','.join(map(str, mism['index'].tolist()))} "
                  f"--out <new dir>")
-    C.write_json(os.path.join(rd, "mismatches.json"), {"indices": mism["index"].tolist(), "rerun": rerun})
+    C.write_json(os.path.join(rd, "mismatches.json"), {"indices": mism["index"].tolist(), "rerun": rerun,
+                                                       "argmax_disagree": disagree["index"].tolist(),
+                                                       "integrity_failures": integ["index"].tolist()})
     print(json.dumps({k: summ[k] for k in ("dataset", "k_completed", "acc_plain", "acc_he", "argmax_agree", "argmax_total",
                                            "logit_mae", "logit_rmse", "logit_max_abs_err", "input_sha_all_match",
                                            "labels_all_match")}, indent=1))
+    if len(integ):
+        sys.exit(f"integrity failure (input sha256 or label differs from the official data): {integ['index'].tolist()}")
 
 
 def main(argv=None):

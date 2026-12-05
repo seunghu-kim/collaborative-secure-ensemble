@@ -3,7 +3,9 @@ package dataowner
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"net"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -45,6 +47,16 @@ type DataOwner struct {
 
 	lastShare revexp.OwnerShareTrace
 	enroll    revexp.OwnerSetup
+
+	// Numerics options of the revision runner (set before EnrollModel; default: the published path).
+	// HighPrecEncode: encode the enrolled weights and biases with the 256-bit encoder (common.EncodeMsgHP).
+	// ExactBiasScales (needs HighPrecEncode): encode the fc1 / fc2 bias at the exact rational scale of the
+	// linear sum it is added to (common.ComputeExactScales, public profile and circuit only) instead of Delta.
+	HighPrecEncode  bool
+	ExactBiasScales bool
+	// ReleaseEvalKeys (runner memory option): drop the owner's own relinearization and rotation keys after
+	// they were sent to the CSP in EnrollModel (the owner never uses them again; the CSP keeps its copy).
+	ReleaseEvalKeys bool
 }
 
 // LastShare returns the owner-side cost of the most recent share response.
@@ -63,6 +75,42 @@ func (d *DataOwner) EnrollTrace() revexp.OwnerSetup {
 	e.KeyGenMs = revexp.Ms(d.timing.KeyGenStats.Mean)
 	e.ModelEncryptMs = revexp.Ms(d.timing.ModelEncryptionStats.Mean)
 	return e
+}
+
+// DiagEncryptFC1BiasAtScale (diagnostics only) encrypts the fc1 bias, laid out as in EnrollModel, with the
+// message encoded at the given scale. The plaintext is encoded at that scale (EncodeMsgNewScale) and then
+// encrypted; mkckks EncryptMsgNewScale cannot be used, because EncryptMsg encodes at the default scale and
+// overwrites the ciphertext scale with it.
+func (d *DataOwner) DiagEncryptFC1BiasAtScale(fc1b []float64, scale float64) *mkckks.Ciphertext {
+	msg := mkckks.NewMessage(d.mkParams)
+	for i := 0; i < 8192; i++ {
+		msg.Value[i] = complex(fc1b[i%64], 0)
+	}
+	pt := common.EncodeMsgHP(d.HighPrecEncode || common.HP("owner"), d.encryptor, d.mkParams, msg, scale)
+	idset := mkrlwe.NewIDSet()
+	idset.Add(d.pk.ID)
+	ct := mkckks.NewCiphertext(d.mkParams, idset, d.mkParams.MaxLevel(), scale)
+	d.encryptor.EncryptPtxt(pt, d.pk, ct)
+	return ct
+}
+
+// DiagEncryptFC2BiasAtScale (diagnostics only): the fc2 bias with the slot layout of EnrollModel, encoded at
+// the given scale and encrypted (see DiagEncryptFC1BiasAtScale).
+func (d *DataOwner) DiagEncryptFC2BiasAtScale(fc2b []float64, scale float64) *mkckks.Ciphertext {
+	paddedBias := make([]float64, 16)
+	copy(paddedBias, fc2b)
+	msg := mkckks.NewMessage(d.mkParams)
+	for i := 0; i < 512; i++ {
+		for j := 0; j < 16; j++ {
+			msg.Value[i*16+j] = complex(paddedBias[j], 0)
+		}
+	}
+	pt := common.EncodeMsgHP(d.HighPrecEncode || common.HP("owner"), d.encryptor, d.mkParams, msg, scale)
+	idset := mkrlwe.NewIDSet()
+	idset.Add(d.pk.ID)
+	ct := mkckks.NewCiphertext(d.mkParams, idset, d.mkParams.MaxLevel(), scale)
+	d.encryptor.EncryptPtxt(pt, d.pk, ct)
+	return ct
 }
 
 func (d *DataOwner) GetOwnerID() string {
@@ -144,14 +192,26 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 				valueIdx++
 			}
 		}
-		fc1WeightsCipher[group] = d.encryptor.EncryptMsgNew(msg, d.pk)
+		fc1WeightsCipher[group] = common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), d.encryptor, d.mkParams, msg, d.pk)
 	}
 
 	fc1BiasMsg := mkckks.NewMessage(d.mkParams)
 	for i := 0; i < 8192; i++ {
 		fc1BiasMsg.Value[i] = complex(fc1b[i%64], 0)
 	}
-	encFC1Bias := d.encryptor.EncryptMsgNew(fc1BiasMsg, d.pk)
+	var es common.ExactScales
+	if d.ExactBiasScales {
+		if !d.HighPrecEncode {
+			return fmt.Errorf("ExactBiasScales needs HighPrecEncode")
+		}
+		es = common.ComputeExactScales(d.mkParams)
+	}
+	var encFC1Bias *mkckks.Ciphertext
+	if d.ExactBiasScales {
+		encFC1Bias = common.EncryptPtxtAt(d.encryptor, d.mkParams, common.EncodeMsgExact(d.mkParams, fc1BiasMsg, es.TA, es.SA), d.pk)
+	} else {
+		encFC1Bias = common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), d.encryptor, d.mkParams, fc1BiasMsg, d.pk)
+	}
 
 	paddedMatrix := make([][]float64, 16)
 	for i := 0; i < 16; i++ {
@@ -174,7 +234,7 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 	for i := 0; i < 8; i++ {
 		copy(fc2WeightsMsg.Value[i*1024:i*1024+1024], diagonals)
 	}
-	encFC2Weights := d.encryptor.EncryptMsgNew(fc2WeightsMsg, d.pk)
+	encFC2Weights := common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), d.encryptor, d.mkParams, fc2WeightsMsg, d.pk)
 
 	paddedBias := make([]float64, 16)
 	copy(paddedBias, fc2b)
@@ -185,7 +245,12 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 			fc2BiasMsg.Value[i*16+j] = complex(paddedBias[j], 0)
 		}
 	}
-	encFC2Bias := d.encryptor.EncryptMsgNew(fc2BiasMsg, d.pk)
+	var encFC2Bias *mkckks.Ciphertext
+	if d.ExactBiasScales {
+		encFC2Bias = common.EncryptPtxtAt(d.encryptor, d.mkParams, common.EncodeMsgExact(d.mkParams, fc2BiasMsg, es.TB, es.SB), d.pk)
+	} else {
+		encFC2Bias = common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), d.encryptor, d.mkParams, fc2BiasMsg, d.pk)
+	}
 	d.timing.ModelEncryptionStats.AddSample(time.Since(encryptStart))
 
 	serializationStart := time.Now().UnixNano()
@@ -257,6 +322,11 @@ func (d *DataOwner) EnrollModel(fc1w [][]float64, fc1b []float64, fc2w [][]float
 	trpc := time.Now()
 	_, err = d.cspClient.EnrollModel(context.Background(), req)
 	d.enroll.EnrollRPCMs = revexp.Ms(time.Since(trpc))
+	if err == nil && d.ReleaseEvalKeys {
+		req, allRtkBytes, rlkBytes = nil, nil, nil
+		d.rlk, d.rtks = nil, map[int]*mkrlwe.RotationKey{}
+		debug.FreeOSMemory()
+	}
 
 	return err
 }
@@ -368,4 +438,28 @@ func (d *DataOwner) FloodingConfig() mkrlwe.FloodingConfig {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.flooding
+}
+
+// DiagEncryptBiasAtExactScale (diagnostics only): the fc1 (which=1) or fc2 (which=2) bias with the slot layout of
+// EnrollModel, encoded at the exact rational scale T (256-bit, common.EncodeMsgExact) and encrypted; the
+// ciphertext carries the float64 metadata scale meta (the metadata of the linear sum it is added to).
+func (d *DataOwner) DiagEncryptBiasAtExactScale(which int, bias []float64, T *big.Float, meta float64) *mkckks.Ciphertext {
+	msg := mkckks.NewMessage(d.mkParams)
+	switch which {
+	case 1:
+		for i := 0; i < 8192; i++ {
+			msg.Value[i] = complex(bias[i%64], 0)
+		}
+	case 2:
+		padded := make([]float64, 16)
+		copy(padded, bias)
+		for i := 0; i < 512; i++ {
+			for j := 0; j < 16; j++ {
+				msg.Value[i*16+j] = complex(padded[j], 0)
+			}
+		}
+	default:
+		panic("DiagEncryptBiasAtExactScale: which must be 1 or 2")
+	}
+	return common.EncryptPtxtAt(d.encryptor, d.mkParams, common.EncodeMsgExact(d.mkParams, msg, T, meta), d.pk)
 }

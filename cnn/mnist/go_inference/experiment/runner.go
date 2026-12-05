@@ -7,6 +7,8 @@ import (
 	"cnn/mnist/go_inference/server"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"time"
@@ -506,6 +508,39 @@ func ProfileParameters(name string) (mkckks.Parameters, error) {
 			mk.AddCRS(rot)
 		}
 		return mk, nil
+	case "N15-D100":
+		// Diagnostic high-precision candidate (flooding pilot): Delta = 2^100 from PAIRS of 50-bit
+		// primes. mkckks Rescale divides by consecutive primes while scale/q >= Delta/2, so every
+		// multiplication by a Delta-scaled operand consumes two primes. Same N, slots and rotations as
+		// N15-D60; 1 base (61-bit) + 12 rescale primes (50-bit) + 2 special (61-bit): log2(QP) ~ 783.
+		n2 := 1 << 16
+		p61 := ring.GenerateNTTPrimesP(61, n2, 3)
+		lit := ckks.ParametersLiteral{LogN: 15, LogSlots: 13,
+			Q: append([]uint64{p61[2]}, ring.GenerateNTTPrimesQ(50, n2, 12)...), P: p61[:2], Scale: math.Exp2(100), Sigma: rlwe.DefaultSigma}
+		p, err := ckks.NewParametersFromLiteral(lit)
+		if err != nil {
+			return mkckks.Parameters{}, err
+		}
+		mk := mkckks.NewParameters(p)
+		for _, rot := range RunnerRotations() {
+			mk.AddCRS(rot)
+		}
+		return mk, nil
 	}
-	return mkckks.Parameters{}, fmt.Errorf("unknown MNIST profile %q (runner, N15-D60)", name)
+	return mkckks.Parameters{}, fmt.Errorf("unknown MNIST profile %q (runner, N15-D60, N15-D100)", name)
+}
+
+// ExactScaleInfo summarises common.ComputeExactScales for a manifest.
+type ExactScaleInfo struct {
+	SA, SB         float64
+	OutLevel       int
+	TBOverSBMinus1 string
+}
+
+// ExactScalesFor: see common.ComputeExactScales.
+func ExactScalesFor(p mkckks.Parameters) ExactScaleInfo {
+	es := common.ComputeExactScales(p)
+	q := new(big.Float).SetPrec(256).Quo(es.TB, new(big.Float).SetPrec(256).SetFloat64(es.SB))
+	q.Sub(q, big.NewFloat(1))
+	return ExactScaleInfo{SA: es.SA, SB: es.SB, OutLevel: es.OutLevel, TBOverSBMinus1: q.Text('e', 6)}
 }

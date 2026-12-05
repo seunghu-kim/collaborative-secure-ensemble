@@ -63,7 +63,49 @@ type CSPServer struct {
 	last          revexp.CSPTrace
 	// DiagHook (parameter pilots only; nil in every production path) receives copies of the
 	// evaluated ciphertext sent to the owners ("eval") and of the aggregated result ("aggregated").
-	DiagHook func(stage string, ct *mkckks.Ciphertext)
+	DiagHook  func(stage string, ct *mkckks.Ciphertext)
+	diagOwner string
+	// ZeroInitAcc (diagnostics only) restores the legacy accumulators of fc1Layer/vecRotsOpt1/vecRotsOpt2,
+	// which started from a fresh Enc(0) at scale Delta. Adding it to products whose scale is not exactly
+	// Delta (mkckks AddNew does not align ratios < 2) shifted the result's relative scale. Default false:
+	// accumulators start from their first term.
+	ZeroInitAcc bool
+	// FC1BiasAlt / UseFC1BiasAlt (diagnostics only): per-owner replacement fc1 bias ciphertext (e.g. encoded at the
+	// scale of the fc1 linear sum). Nil / false in every production path.
+	FC1BiasAlt    map[string]*mkckks.Ciphertext
+	UseFC1BiasAlt bool
+	FC2BiasAlt    map[string]*mkckks.Ciphertext // same for the fc2 bias (diagnostics only)
+	UseFC2BiasAlt bool
+	// HighPrecEncode (revision runner option): encode the plaintext masks with the 256-bit encoder.
+	HighPrecEncode bool
+}
+
+// accStart is the initial value of an accumulator: nil (start from the first term) or, with ZeroInitAcc, Enc(0).
+func (s *CSPServer) accStart() *mkckks.Ciphertext {
+	if s.ZeroInitAcc {
+		return s.encryptZero("client")
+	}
+	return nil
+}
+
+// accAdd returns acc + t, or t itself when the accumulator is still empty.
+func (s *CSPServer) accAdd(acc, t *mkckks.Ciphertext) *mkckks.Ciphertext {
+	if acc == nil {
+		return t
+	}
+	return s.evaluator.AddNew(acc, t)
+}
+
+// SetAddLog (diagnostics only) observes the scales/levels of every ciphertext addition.
+func (s *CSPServer) SetAddLog(f func(scaleA, scaleB float64, levelA, levelB int)) {
+	s.evaluator.AddLog = f
+}
+
+// diag passes a copy of ct to DiagHook as "<owner>/<stage>" (no-op when the hook is nil).
+func (s *CSPServer) diag(stage string, ct *mkckks.Ciphertext) {
+	if s.DiagHook != nil {
+		s.DiagHook(s.diagOwner+"/"+stage, ct.CopyNew())
+	}
 }
 
 // SetLayerProfile selects "none", "basic" (per-layer time/ops/levels) or "detailed" (+ Go heap).
@@ -184,6 +226,14 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 		}
 	}
 
+	if s.DiagHook != nil {
+		for g := 0; g < 8; g++ {
+			s.DiagHook(fmt.Sprintf("enroll/%s/fc1w%d", req.OwnerId, g), fc1Weights[g].CopyNew())
+		}
+		s.DiagHook("enroll/"+req.OwnerId+"/fc1b", fc1Bias.CopyNew())
+		s.DiagHook("enroll/"+req.OwnerId+"/fc2w", fc2Weights.CopyNew())
+		s.DiagHook("enroll/"+req.OwnerId+"/fc2b", fc2Bias.CopyNew())
+	}
 	s.encryptedModels[req.OwnerId] = &EncryptedMNISTModel{
 		FC1Weights: fc1Weights,
 		FC1Bias:    fc1Bias,
@@ -325,6 +375,9 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		return nil, fmt.Errorf("failed to deserialize input: %v", err)
 	}
 	tr.InputDeserializeMs = revexp.Ms(time.Since(t))
+	if s.DiagHook != nil {
+		s.DiagHook("input", encInput.CopyNew())
+	}
 
 	ownerIDs := make([]string, 0, len(s.encryptedModels))
 	for ownerID := range s.encryptedModels {
@@ -345,6 +398,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		if s.prof != nil {
 			s.prof.Owner = oid
 		}
+		s.diagOwner = oid
 		result := s.performInference(encInput, s.encryptedModels[oid])
 		tr.InferencePerOwnerMs[oid] = revexp.Ms(time.Since(to))
 		predictions = append(predictions, result)
@@ -459,14 +513,25 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 
 func (s *CSPServer) performInference(input *mkckks.Ciphertext, model *EncryptedMNISTModel) *mkckks.Ciphertext {
 	end := s.prof.Begin("fc1", input)
-	layer1Output := s.fc1Layer(input, model.FC1Weights, model.FC1Bias)
+	fc1Bias := model.FC1Bias
+	if s.UseFC1BiasAlt && s.FC1BiasAlt[s.diagOwner] != nil {
+		fc1Bias = s.FC1BiasAlt[s.diagOwner]
+	}
+	layer1Output := s.fc1Layer(input, model.FC1Weights, fc1Bias)
 	end(layer1Output)
 	end = s.prof.Begin("square1", layer1Output)
 	layer1Squared := s.evaluator.MulRelinNew(layer1Output, layer1Output, s.rlkSet)
 	end(layer1Squared)
+	s.diag("fc1", layer1Output)
+	s.diag("square", layer1Squared)
 	end = s.prof.Begin("fc2", layer1Squared)
-	out := s.fc2Layer(layer1Squared, model.FC2Weights, model.FC2Bias)
+	fc2Bias := model.FC2Bias
+	if s.UseFC2BiasAlt && s.FC2BiasAlt[s.diagOwner] != nil {
+		fc2Bias = s.FC2BiasAlt[s.diagOwner]
+	}
+	out := s.fc2Layer(layer1Squared, model.FC2Weights, fc2Bias)
 	end(out)
+	s.diag("fc2", out)
 	return out
 }
 
@@ -484,11 +549,11 @@ func (s *CSPServer) fc1Layer(input *mkckks.Ciphertext, weights [8]*mkckks.Cipher
 		babySteps[i] = s.evaluator.RotateNew(input, i, s.rtkSet)
 	}
 
-	result := s.encryptZero("client")
+	result := s.accStart()
 	for i := 0; i < 8; i++ {
 		rots := s.vecRotsOpt1(babySteps[:], i, 2, 8, 8192)
 		partialResult := s.evaluator.MulRelinNew(weights[i], rots, s.rlkSet)
-		result = s.evaluator.AddNew(result, partialResult)
+		result = s.accAdd(result, partialResult)
 	}
 
 	for i := 1; i <= 7; i++ {
@@ -496,6 +561,7 @@ func (s *CSPServer) fc1Layer(input *mkckks.Ciphertext, weights [8]*mkckks.Cipher
 		result = s.evaluator.AddNew(result, rotated)
 	}
 
+	s.diag("fc1_lin", result)
 	return s.evaluator.AddNew(result, bias)
 }
 
@@ -514,50 +580,51 @@ func (s *CSPServer) fc2Layer(input *mkckks.Ciphertext, weights *mkckks.Ciphertex
 		result = s.evaluator.AddNew(result, rotated)
 	}
 
+	s.diag("fc2_lin", result)
 	return s.evaluator.AddNew(result, bias)
 }
 
 func (s *CSPServer) vecRotsOpt1(preRotatedArrays []*mkckks.Ciphertext, is int, np int, stride int, numSlots int) *mkckks.Ciphertext {
-	result := s.encryptZero("client")
+	result := s.accStart()
 
 	for j := 0; j < stride/np; j++ {
-		T := s.encryptZero("client")
+		T := s.accStart()
 
 		for i := 0; i < np; i++ {
 			msk := generateMaskVector(numSlots, np*j+i, 1024)
 			msk = vectorRotate(msk, -is*stride-j*np)
 
 			msg := &mkckks.Message{Value: msk}
-			pmsk := s.encryptor.EncodeMsgNew(msg)
+			pmsk := common.EncodeMsgHP(s.HighPrecEncode || common.HP("mask"), s.encryptor, s.mkParams, msg, s.mkParams.Scale())
 
 			masked := s.evaluator.MulPtxtNew(preRotatedArrays[i], pmsk)
-			T = s.evaluator.AddNew(T, masked)
+			T = s.accAdd(T, masked)
 		}
 		rotated := s.evaluator.RotateNew(T, is*stride+j*np, s.rtkSet)
-		result = s.evaluator.AddNew(result, rotated)
+		result = s.accAdd(result, rotated)
 	}
 
 	return result
 }
 
 func (s *CSPServer) vecRotsOpt2(preRotatedArrays []*mkckks.Ciphertext, is int, np int, stride int, numSlots int) *mkckks.Ciphertext {
-	result := s.encryptZero("client")
+	result := s.accStart()
 
 	for j := 0; j < stride/np; j++ {
-		T := s.encryptZero("client")
+		T := s.accStart()
 
 		for i := 0; i < np; i++ {
 			msk := generateRepeatedMaskVector(numSlots, 1024, 64, np*j+i)
 			msk = vectorRotate(msk, -is*stride-j*np)
 
 			msg := &mkckks.Message{Value: msk}
-			pmsk := s.encryptor.EncodeMsgNew(msg)
+			pmsk := common.EncodeMsgHP(s.HighPrecEncode || common.HP("mask"), s.encryptor, s.mkParams, msg, s.mkParams.Scale())
 
 			masked := s.evaluator.MulPtxtNew(preRotatedArrays[i], pmsk)
-			T = s.evaluator.AddNew(T, masked)
+			T = s.accAdd(T, masked)
 		}
 		rotated := s.evaluator.RotateNew(T, is*stride+j*np, s.rtkSet)
-		result = s.evaluator.AddNew(result, rotated)
+		result = s.accAdd(result, rotated)
 	}
 
 	return result

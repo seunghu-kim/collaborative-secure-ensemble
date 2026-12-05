@@ -1,4 +1,3 @@
-// client/client.go
 package client
 
 import (
@@ -7,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -50,6 +50,23 @@ type Client struct {
 	// every request; RegisterKeys switches to one-time key registration.
 	SendKeysPerQuery bool
 	last             revexp.ClientTrace
+
+	// ReuseEncryptedInput (diagnostics only): a request whose input equals the previous one resends the
+	// previous input ciphertexts (serialized) instead of encrypting again, so two CSP variants see the
+	// same encrypted input.
+	ReuseEncryptedInput bool
+	// Numerics options of the revision runner. HighPrecEncode: encode the input with the 256-bit encoder.
+	// ExactOutScale (needs HighPrecEncode): compute the exact output scale from the public profile and circuit
+	// (common.ComputeExactScales), check the received level and float64 metadata, and decode in 256-bit at it.
+	HighPrecEncode bool
+	ExactOutScale  bool
+	exact          *common.ExactScales
+	// ReleaseEvalKeys (runner memory option, setup key mode only): drop the client's own relinearization and
+	// rotation keys after RegisterKeys sent them to the CSP (they are not used again).
+	ReleaseEvalKeys bool
+	keysReleased    bool
+	lastInput       []float64
+	lastInputBytes  [][]byte
 }
 
 // LastTrace returns the client-side measurements of the most recent query.
@@ -97,6 +114,11 @@ func (c *Client) RegisterKeys() (revexp.ClientSetup, error) {
 	}
 	st.RegisterMs = revexp.Ms(time.Since(t))
 	c.SendKeysPerQuery = false
+	if c.ReleaseEvalKeys {
+		req, pk, rlk, rtks = nil, nil, nil, nil
+		c.rlk, c.rtks, c.keysReleased = nil, map[int]*mkrlwe.RotationKey{}, true
+		debug.FreeOSMemory()
+	}
 	return st, nil
 }
 
@@ -197,7 +219,7 @@ func (c *Client) LoadTestData(index int) ([]float64, int, error) {
 		}
 	}
 
-	encodedImage := encodeImage(image) // Using existing SVHN encoding function
+	encodedImage := encodeImage(image) // Using existing svhn encoding function
 
 	flattenedImage := make([]float64, 0)
 	for _, vec := range encodedImage {
@@ -213,16 +235,24 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	tAll := time.Now()
 	var tr revexp.ClientTrace
 
+	reuse := c.ReuseEncryptedInput && c.lastInputBytes != nil && sameInput(c.lastInput, input)
 	encryptStart := time.Now()
-	encInput, err := c.encryptInput(input)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encrypt input: %v", err)
+	var encInput [6]*mkckks.Ciphertext
+	if !reuse {
+		var err error
+		encInput, err = c.encryptInput(input)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encrypt input: %v", err)
+		}
 	}
 	c.timing.DataEncryptionStats.AddSample(time.Since(encryptStart))
 	tr.EncodeEncryptMs = revexp.Ms(time.Since(encryptStart))
 
 	ts := time.Now()
 	req := &pb.InferenceRequest{ClientId: c.clientID}
+	if c.SendKeysPerQuery && c.keysReleased {
+		return nil, fmt.Errorf("evaluation keys were released after registration; cannot send them per query")
+	}
 	if c.SendKeysPerQuery {
 		pkBytes, rlkBytes, allRtkBytes, n, err := c.serializeKeys()
 		if err != nil {
@@ -234,6 +264,11 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 
 	encInputBytes := make([][]byte, 6)
 	for i := 0; i < 6; i++ {
+		if reuse {
+			encInputBytes[i] = c.lastInputBytes[i]
+			tr.ReqInputBytes += int64(len(encInputBytes[i]))
+			continue
+		}
 		bytes, err := ser.SerializeCiphertext(encInput[i])
 		if err != nil {
 			return nil, fmt.Errorf("failed to serialize encrypted input: %v", err)
@@ -241,6 +276,9 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 		encInputBytes[i] = bytes
 		tr.ReqInputBytes += int64(len(bytes))
 		encInput[i] = nil
+	}
+	if c.ReuseEncryptedInput && !reuse {
+		c.lastInput, c.lastInputBytes = append([]float64(nil), input...), encInputBytes
 	}
 	runtime.GC()
 	req.EncryptedInput = encInputBytes
@@ -269,17 +307,35 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	td := time.Now()
 	skSet := mkrlwe.NewSecretKeySet()
 	skSet.AddSecretKey(c.sk)
-	result := c.decryptor.Decrypt(encResult, skSet)
+	scores := make([]float64, 10)
+	if c.ExactOutScale {
+		if !c.HighPrecEncode {
+			return nil, fmt.Errorf("ExactOutScale needs HighPrecEncode")
+		}
+		if c.exact == nil {
+			es := common.ComputeExactScales(c.mkParams)
+			c.exact = &es
+		}
+		if encResult.Level() != c.exact.OutLevel || encResult.Scale != c.exact.Meta[3] {
+			return nil, fmt.Errorf("exact output scale: received level %d scale %.17g, expected level %d metadata %.17g",
+				encResult.Level(), encResult.Scale, c.exact.OutLevel, c.exact.Meta[3])
+		}
+		vals := common.DecodeExact(c.mkParams, c.decryptor.DecryptToPtxt(encResult, skSet), encResult.Level(), encResult.Scale, c.exact.T[3])
+		for i := 0; i < 5; i++ {
+			scores[i*2] = vals[i*4096]
+			scores[i*2+1] = vals[i*4096+1]
+		}
+	} else {
+		result := c.decryptor.Decrypt(encResult, skSet)
+		for i := 0; i < 5; i++ {
+			scores[i*2] = real(result.Value[i*4096])
+			scores[i*2+1] = real(result.Value[i*4096+1])
+		}
+	}
 	c.timing.DecryptionStats.AddSample(time.Since(decryptStart))
 
 	encResult = nil
 	skSet = nil
-
-	scores := make([]float64, 10)
-	for i := 0; i < 5; i++ {
-		scores[i*2] = real(result.Value[i*4096])
-		scores[i*2+1] = real(result.Value[i*4096+1])
-	}
 	tr.DecryptMs = revexp.Ms(time.Since(td))
 	tr.TotalMs = revexp.Ms(time.Since(tAll))
 	c.last = tr
@@ -324,7 +380,7 @@ func (c *Client) encryptInput(input []float64) ([6]*mkckks.Ciphertext, error) {
 			msg.Value[j] = complex(val, 0)
 		}
 
-		encryptedInput[i] = c.encryptor.EncryptMsgNew(msg, c.pk)
+		encryptedInput[i] = common.EncryptMsgHP(c.HighPrecEncode || common.HP("input"), c.encryptor, c.mkParams, msg, c.pk)
 	}
 
 	return encryptedInput, nil
@@ -399,4 +455,16 @@ func encodeImage(image [3][32][32]float64) [][]float64 {
 	}
 
 	return result
+}
+
+func sameInput(a, b []float64) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

@@ -57,6 +57,14 @@ type CSPServer struct {
 	dataOwnerConns   map[string]*grpc.ClientConn
 
 	zeroCache map[string]*mkckks.Ciphertext
+	// Revision runner options (default false = published path). AccFirst: the fc1 / vecRots accumulators start
+	// from their first term instead of Enc(0) (no unequal-scale additions; required with exact bias scales).
+	// HighPrecEncode: encode the plaintext masks with the 256-bit encoder.
+	AccFirst       bool
+	HighPrecEncode bool
+	// DiagEvalHook (diagnostics only, nil in every production path) receives a copy of the owner-sum ciphertext
+	// before the decryption protocol.
+	DiagEvalHook func(*mkckks.Ciphertext)
 
 	// revision instrumentation (see pkg/revexp)
 	OwnerTimeout  time.Duration    // timeout of one owner share RPC (legacy: 5 s)
@@ -365,6 +373,9 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 
 	ensembleStart := time.Now()
 	ensembleResult := s.performEnsemble(predictions)
+	if s.DiagEvalHook != nil {
+		s.DiagEvalHook(ensembleResult.CopyNew())
+	}
 	s.timing.EnsembleStats.AddSample(time.Since(ensembleStart))
 	s.timing.TotalComputeStats.AddSample(time.Since(computeStart))
 	tr.EnsembleMs = revexp.Ms(time.Since(ensembleStart))
@@ -509,11 +520,11 @@ func (s *CSPServer) fc1Layer(input *mkckks.Ciphertext, weights [8]*mkckks.Cipher
 		babySteps[i] = s.evaluator.RotateNew(input, i, s.rtkSet)
 	}
 
-	result := s.encryptZero("client")
+	result := s.accStart()
 	for i := 0; i < 8; i++ {
 		rots := s.vecRotsOpt1(babySteps[:], i, 2, 8, 8192)
 		partialResult := s.evaluator.MulRelinNew(weights[i], rots, s.rlkSet)
-		result = s.evaluator.AddNew(result, partialResult)
+		result = s.accAdd(result, partialResult)
 	}
 
 	for i := 1; i <= 7; i++ {
@@ -543,49 +554,65 @@ func (s *CSPServer) fc2Layer(input *mkckks.Ciphertext, weights *mkckks.Ciphertex
 }
 
 func (s *CSPServer) vecRotsOpt1(preRotatedArrays []*mkckks.Ciphertext, is int, np int, stride int, numSlots int) *mkckks.Ciphertext {
-	result := s.encryptZero("client")
+	result := s.accStart()
 
 	for j := 0; j < stride/np; j++ {
-		T := s.encryptZero("client")
+		T := s.accStart()
 
 		for i := 0; i < np; i++ {
 			msk := generateMaskVector(numSlots, np*j+i, 1024)
 			msk = vectorRotate(msk, -is*stride-j*np)
 
 			msg := &mkckks.Message{Value: msk}
-			pmsk := s.encryptor.EncodeMsgNew(msg)
+			pmsk := common.EncodeMsgHP(s.HighPrecEncode || common.HP("mask"), s.encryptor, s.mkParams, msg, s.mkParams.Scale())
 
 			masked := s.evaluator.MulPtxtNew(preRotatedArrays[i], pmsk)
-			T = s.evaluator.AddNew(T, masked)
+			T = s.accAdd(T, masked)
 		}
 		rotated := s.evaluator.RotateNew(T, is*stride+j*np, s.rtkSet)
-		result = s.evaluator.AddNew(result, rotated)
+		result = s.accAdd(result, rotated)
 	}
 
 	return result
 }
 
 func (s *CSPServer) vecRotsOpt2(preRotatedArrays []*mkckks.Ciphertext, is int, np int, stride int, numSlots int) *mkckks.Ciphertext {
-	result := s.encryptZero("client")
+	result := s.accStart()
 
 	for j := 0; j < stride/np; j++ {
-		T := s.encryptZero("client")
+		T := s.accStart()
 
 		for i := 0; i < np; i++ {
 			msk := generateRepeatedMaskVector(numSlots, 1024, 64, np*j+i)
 			msk = vectorRotate(msk, -is*stride-j*np)
 
 			msg := &mkckks.Message{Value: msk}
-			pmsk := s.encryptor.EncodeMsgNew(msg)
+			pmsk := common.EncodeMsgHP(s.HighPrecEncode || common.HP("mask"), s.encryptor, s.mkParams, msg, s.mkParams.Scale())
 
 			masked := s.evaluator.MulPtxtNew(preRotatedArrays[i], pmsk)
-			T = s.evaluator.AddNew(T, masked)
+			T = s.accAdd(T, masked)
 		}
 		rotated := s.evaluator.RotateNew(T, is*stride+j*np, s.rtkSet)
-		result = s.evaluator.AddNew(result, rotated)
+		result = s.accAdd(result, rotated)
 	}
 
 	return result
+}
+
+// accStart / accAdd: with AccFirst an accumulator starts from its first term (nil until then); otherwise from
+// the cached Enc(0) of the published path.
+func (s *CSPServer) accStart() *mkckks.Ciphertext {
+	if s.AccFirst {
+		return nil
+	}
+	return s.encryptZero("client")
+}
+
+func (s *CSPServer) accAdd(acc, t *mkckks.Ciphertext) *mkckks.Ciphertext {
+	if acc == nil {
+		return t
+	}
+	return s.evaluator.AddNew(acc, t)
 }
 
 func (s *CSPServer) encryptZero(id string) *mkckks.Ciphertext {

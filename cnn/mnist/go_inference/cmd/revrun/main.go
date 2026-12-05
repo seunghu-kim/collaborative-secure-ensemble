@@ -49,6 +49,28 @@ func (a *app) SetProfile(name string) error {
 	return nil
 }
 
+// SupportsReleaseEvalKeys implements revexp.MemoryOptions.
+func (a *app) SupportsReleaseEvalKeys() bool { return true }
+
+// NumericsDescription implements revexp.NumericsOptions.
+func (a *app) NumericsDescription(encoding, scaleMode string) (string, error) {
+	d := "float64 encoder (Lattigo v2.3 Encoder)"
+	if encoding == "big256" {
+		d = "256-bit encoder (Lattigo v2.3 EncoderBigComplex, coefficients reduced mod q_j) for the client input, " +
+			"owner weights and biases and CSP masks"
+	}
+	if scaleMode == "exact" {
+		es := mnist.ExactScalesFor(a.params)
+		d += fmt.Sprintf("; exact scales from the public profile and NN1 circuit (common.ComputeExactScales): owners "+
+			"encode fc1 bias at T_a (metadata S_a = %.17g) and fc2 bias at T_b (metadata S_b = %.17g); client checks "+
+			"the received level %d / metadata S_b and decodes in 256-bit at T_b (T_b/S_b - 1 = %s)",
+			es.SA, es.SB, es.OutLevel, es.TBOverSBMinus1)
+	} else {
+		d += "; biases at Delta; client decodes at the float64 metadata scale"
+	}
+	return d, nil
+}
+
 func (a *app) Params() revexp.ParamsInfo {
 	return revexp.DescribeParams(a.profile, a.params, mnist.RunnerRotations())
 }
@@ -58,6 +80,8 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 	a.csp = server.NewCSPServer(a.params)
 	a.csp.OwnerTimeout = cfg.OwnerTimeout
 	a.csp.SetLayerProfile(cfg.LayerProfile)
+	hp, exact := cfg.Encoding == "big256", cfg.ScaleMode == "exact"
+	a.csp.HighPrecEncode = hp
 	addr, err := common.GetAvailableAddress()
 	if err != nil {
 		return st, err
@@ -74,6 +98,7 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 		if err := o.GenerateKeys(); err != nil {
 			return st, err
 		}
+		o.HighPrecEncode, o.ExactBiasScales, o.ReleaseEvalKeys = hp, exact, cfg.ReleaseEvalKeys
 		if err := o.SetFloodingConfig(cfg.Flooding); err != nil {
 			return st, err
 		}
@@ -107,6 +132,7 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 	if err != nil {
 		return st, err
 	}
+	cl.HighPrecEncode, cl.ExactOutScale, cl.ReleaseEvalKeys = hp, exact, cfg.ReleaseEvalKeys
 	if err := cl.GenerateKeys(); err != nil {
 		return st, err
 	}

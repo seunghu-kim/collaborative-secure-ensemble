@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -46,6 +47,14 @@ type DataOwner struct {
 
 	lastShare revexp.OwnerShareTrace
 	enroll    revexp.OwnerSetup
+
+	// Numerics options of the revision runner (set before EnrollModel; default: the published path).
+	// HighPrecEncode: 256-bit encoder for weights and biases. ExactBiasScales (needs HighPrecEncode): the conv,
+	// fc1 and fc2 biases at the exact rational scales of their linear sums (common.ComputeExactScales).
+	// ReleaseEvalKeys: drop the owner's relinearization / rotation keys after EnrollModel sent them.
+	HighPrecEncode  bool
+	ExactBiasScales bool
+	ReleaseEvalKeys bool
 }
 
 // LastShare returns the owner-side cost of the most recent share response.
@@ -134,8 +143,24 @@ func (d *DataOwner) EnrollModel(convW [][]float64, convB []float64, fc1w [][]flo
 	defer d.mu.Unlock()
 
 	encryptStart := time.Now()
-	encConvWeights := encryptConvWeights(d.mkParams, d.encryptor, convW, d.pk)
-	encConvBias := encryptConvBias(d.mkParams, d.encryptor, convB, d.pk)
+	hp := d.HighPrecEncode || common.HP("owner")
+	var es common.ExactScales
+	if d.ExactBiasScales {
+		if !d.HighPrecEncode {
+			return fmt.Errorf("ExactBiasScales needs HighPrecEncode")
+		}
+		es = common.ComputeExactScales(d.mkParams)
+	}
+	encBias := func(k int, msg *mkckks.Message) *mkckks.Ciphertext {
+		if d.ExactBiasScales {
+			return common.EncryptPtxtAt(d.encryptor, d.mkParams, common.EncodeMsgExact(d.mkParams, msg, es.T[k], es.Meta[k]), d.pk)
+		}
+		return common.EncryptMsgHP(hp, d.encryptor, d.mkParams, msg, d.pk)
+	}
+	encConvWeights := encryptConvWeights(d.mkParams, d.encryptor, convW, d.pk, hp)
+	convBiasMsg := mkckks.NewMessage(d.mkParams)
+	copy(convBiasMsg.Value, encodeConvBias(convB))
+	encConvBias := encBias(0, convBiasMsg)
 
 	fc1WeightsCipher := make([]*mkckks.Ciphertext, 8)
 	flattenedWeights := flattenMatrix(fc1w, 1024)
@@ -150,14 +175,14 @@ func (d *DataOwner) EnrollModel(convW [][]float64, convB []float64, fc1w [][]flo
 				valueIdx++
 			}
 		}
-		fc1WeightsCipher[group] = d.encryptor.EncryptMsgNew(msg, d.pk)
+		fc1WeightsCipher[group] = common.EncryptMsgHP(hp, d.encryptor, d.mkParams, msg, d.pk)
 	}
 
 	fc1BiasMsg := mkckks.NewMessage(d.mkParams)
 	for i := 0; i < 8192; i++ {
 		fc1BiasMsg.Value[i] = complex(fc1b[i%64], 0)
 	}
-	encFC1Bias := d.encryptor.EncryptMsgNew(fc1BiasMsg, d.pk)
+	encFC1Bias := encBias(1, fc1BiasMsg)
 
 	paddedMatrix := make([][]float64, 16)
 	for i := 0; i < 16; i++ {
@@ -180,7 +205,7 @@ func (d *DataOwner) EnrollModel(convW [][]float64, convB []float64, fc1w [][]flo
 	for i := 0; i < 8; i++ {
 		copy(fc2WeightsMsg.Value[i*1024:i*1024+1024], diagonals)
 	}
-	encFC2Weights := d.encryptor.EncryptMsgNew(fc2WeightsMsg, d.pk)
+	encFC2Weights := common.EncryptMsgHP(hp, d.encryptor, d.mkParams, fc2WeightsMsg, d.pk)
 
 	paddedBias := make([]float64, 16)
 	copy(paddedBias, fc2b)
@@ -191,7 +216,7 @@ func (d *DataOwner) EnrollModel(convW [][]float64, convB []float64, fc1w [][]flo
 			fc2BiasMsg.Value[i*16+j] = complex(paddedBias[j], 0)
 		}
 	}
-	encFC2Bias := d.encryptor.EncryptMsgNew(fc2BiasMsg, d.pk)
+	encFC2Bias := encBias(2, fc2BiasMsg)
 	d.timing.ModelEncryptionStats.AddSample(time.Since(encryptStart))
 
 	serializationStart := time.Now().UnixNano()
@@ -276,6 +301,11 @@ func (d *DataOwner) EnrollModel(convW [][]float64, convB []float64, fc1w [][]flo
 	trpc := time.Now()
 	_, err = d.cspClient.EnrollModel(context.Background(), req)
 	d.enroll.EnrollRPCMs = revexp.Ms(time.Since(trpc))
+	if err == nil && d.ReleaseEvalKeys {
+		req = nil
+		d.rlk, d.rtks = nil, map[int]*mkrlwe.RotationKey{}
+		debug.FreeOSMemory()
+	}
 
 	return err
 }
@@ -308,11 +338,11 @@ func (d *DataOwner) StartServer(address string) (func(), error) {
 	return cleanup, nil
 }
 
-func encryptConvWeights(mkParams mkckks.Parameters, encryptor *mkckks.Encryptor, kernels [][]float64, pk *mkrlwe.PublicKey) *mkckks.Ciphertext {
+func encryptConvWeights(mkParams mkckks.Parameters, encryptor *mkckks.Encryptor, kernels [][]float64, pk *mkrlwe.PublicKey, hp bool) *mkckks.Ciphertext {
 	msg := mkckks.NewMessage(mkParams)
 	encoded := encodeKernel(kernels)
 	copy(msg.Value, encoded)
-	return encryptor.EncryptMsgNew(msg, pk)
+	return common.EncryptMsgHP(hp, encryptor, mkParams, msg, pk)
 }
 
 func encryptConvBias(mkParams mkckks.Parameters, encryptor *mkckks.Encryptor, bias []float64, pk *mkrlwe.PublicKey) *mkckks.Ciphertext {
@@ -457,3 +487,7 @@ func (d *DataOwner) FloodingConfig() mkrlwe.FloodingConfig {
 	defer d.mu.RUnlock()
 	return d.flooding
 }
+
+// EncodeKernel / EncodeConvBias (diagnostics) expose the conv slot layouts of EnrollModel.
+func EncodeKernel(kernels [][]float64) []complex128 { return encodeKernel(kernels) }
+func EncodeConvBias(bias []float64) []complex128    { return encodeConvBias(bias) }

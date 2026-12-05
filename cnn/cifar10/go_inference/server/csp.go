@@ -61,6 +61,64 @@ type CSPServer struct {
 	clientRLK     *mkrlwe.RelinearizationKey
 	clientRTKs    []*mkrlwe.RotationKey
 	last          revexp.CSPTrace
+
+	// DiagHook (parameter pilots only; nil in every production path) receives the ciphertexts at
+	// "input<i>", "<owner>/<stage>", "eval" and "aggregated". The ciphertext is the live object:
+	// the hook must not modify it and must CopyNew() it to keep it.
+	DiagHook  func(stage string, ct *mkckks.Ciphertext)
+	diagOwner string
+
+	// Diagnostics only (false/nil by default): DiagAccFirst starts the conv2/fc1 inner and outer
+	// accumulators from their first term instead of a fresh Enc(0); with DiagUseBiasAlt the CSP uses the
+	// owner's DiagBiasAlt biases (conv1, conv2, fc1, fc2) instead of the enrolled ones.
+	DiagAccFirst bool
+	// Revision runner options (default false = published path). AccFirst: the conv2/fc1 accumulators start
+	// from their first term instead of Enc(0) (no unequal-scale additions; required with exact bias scales).
+	// HighPrecEncode: encode the plaintext masks with the 256-bit encoder.
+	AccFirst       bool
+	HighPrecEncode bool
+	// SkipGlobalKeyCopies (runner memory option, default false): do not also add every enrolled owner's
+	// relinearization / rotation keys to the global in-memory sets s.rlkSet / s.rtkSet (inference never reads
+	// them; it loads each owner's keys from StorageDir), and during a request give every owner a fresh key set
+	// instead of adding its keys to the shared client set. Each saves n x (rlk + rtks) of live memory.
+	SkipGlobalKeyCopies bool
+	DiagUseBiasAlt      bool
+	DiagBiasAlt         map[string][4]*mkckks.Ciphertext
+}
+
+// SetAddLog (diagnostics only) observes the scales/levels of every ciphertext addition.
+func (s *CSPServer) SetAddLog(f func(scaleA, scaleB float64, levelA, levelB int)) {
+	s.evaluator.AddLog = f
+}
+
+// stageHook is set only while a diagnostic request runs (CSP requests are serialised by s.mu).
+var stageHook func(stage string, ct *mkckks.Ciphertext)
+
+// accFirst is set only while a diagnostic request with DiagAccFirst runs.
+var accFirst bool
+
+// hpMasks is set while a request of a CSP with HighPrecEncode runs (masks are encoded in package functions).
+var hpMasks bool
+
+// accStart returns the accumulator start: Enc(0) (default) or nil (first term, diagnostics).
+func accStart(params mkckks.Parameters, encryptor *mkckks.Encryptor, pkSet *mkrlwe.PublicKeySet) *mkckks.Ciphertext {
+	if accFirst {
+		return nil
+	}
+	return encryptZero(params, encryptor, pkSet, "client")
+}
+
+func accAdd(evaluator *revexp.CountingEvaluator, acc, t *mkckks.Ciphertext) *mkckks.Ciphertext {
+	if acc == nil {
+		return t
+	}
+	return evaluator.AddNew(acc, t)
+}
+
+func hook(stage string, ct *mkckks.Ciphertext) {
+	if stageHook != nil {
+		stageHook(stage, ct)
+	}
 }
 
 // zeroCounter counts the CSP's encryptions of zero (encryptZero is a free function).
@@ -169,6 +227,28 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 	transferLatency := time.Duration(time.Now().UnixNano() - req.RequestStartTime)
 	s.timing.DataOwnerTransferTime = transferLatency
 
+	// Continuation of an enrollment whose message would exceed the gRPC 4 GiB limit (large profiles): no model,
+	// only further rotation keys of an owner that already enrolled. Same keys, sent in a second message.
+	if len(req.Conv1Weights) == 0 && len(req.RotationKeys) > 0 {
+		stored, err := s.loadKeysFromDisk(req.OwnerId)
+		if err != nil {
+			return nil, fmt.Errorf("rotation-key continuation for %s before its enrollment: %v", req.OwnerId, err)
+		}
+		for _, rtkBytes := range req.RotationKeys {
+			if s.SkipGlobalKeyCopies {
+				break
+			}
+			if err := ser.AddRotationKeyFromBytes(s.rtkSet, rtkBytes, s.mkParams.Parameters); err != nil {
+				return nil, fmt.Errorf("failed to add rotation key: %v", err)
+			}
+		}
+		if err := s.saveKeysToDisk(req.OwnerId, stored.PublicKey, stored.RelinearizationKey,
+			append(stored.RotationKeys, req.RotationKeys...)); err != nil {
+			return nil, fmt.Errorf("failed to save keys to disk: %v", err)
+		}
+		return &pb.EnrollModelResponse{Success: true, Message: fmt.Sprintf("added %d rotation keys for %s", len(req.RotationKeys), req.OwnerId)}, nil
+	}
+
 	var conv1Weights [6]*mkckks.Ciphertext
 	for i := 0; i < 6; i++ {
 		ct, err := ser.DeserializeCiphertext(req.Conv1Weights[i], s.mkParams)
@@ -225,13 +305,15 @@ func (s *CSPServer) EnrollModel(ctx context.Context, req *pb.EnrollModelRequest)
 		return nil, fmt.Errorf("failed to add public key: %v", err)
 	}
 
-	if err := ser.AddRelinKeyFromBytes(s.rlkSet, req.RelinearizationKey, s.mkParams.Parameters); err != nil {
-		return nil, fmt.Errorf("failed to add relinearization key: %v", err)
-	}
+	if !s.SkipGlobalKeyCopies {
+		if err := ser.AddRelinKeyFromBytes(s.rlkSet, req.RelinearizationKey, s.mkParams.Parameters); err != nil {
+			return nil, fmt.Errorf("failed to add relinearization key: %v", err)
+		}
 
-	for _, rtkBytes := range req.RotationKeys {
-		if err := ser.AddRotationKeyFromBytes(s.rtkSet, rtkBytes, s.mkParams.Parameters); err != nil {
-			return nil, fmt.Errorf("failed to add rotation key: %v", err)
+		for _, rtkBytes := range req.RotationKeys {
+			if err := ser.AddRotationKeyFromBytes(s.rtkSet, rtkBytes, s.mkParams.Parameters); err != nil {
+				return nil, fmt.Errorf("failed to add rotation key: %v", err)
+			}
 		}
 	}
 
@@ -495,6 +577,9 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 			return nil, fmt.Errorf("failed to deserialize input %d: %v", i, err)
 		}
 		encInput[i] = ct
+		if s.DiagHook != nil {
+			s.DiagHook(fmt.Sprintf("input%d", i), ct)
+		}
 	}
 	tr.InputDeserializeMs = revexp.Ms(time.Since(t))
 
@@ -522,8 +607,18 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		if clientPK := clientKeys.pkSet.GetPublicKey("client"); clientPK != nil {
 			ownerKeys.pkSet.AddPublicKey(clientPK)
 		}
-		ownerKeys.rlkSet = clientKeys.rlkSet
-		ownerKeys.rtkSet = clientKeys.rtkSet
+		if s.SkipGlobalKeyCopies {
+			// memory option: a fresh per-owner set holding the client's keys by reference, so this owner's keys
+			// are released after its evaluation (sharing the client sets accumulates every owner's keys there
+			// for the whole request: +rlk+rtks per owner)
+			ownerKeys.rlkSet.AddRelinearizationKey(s.clientRLK)
+			for _, rtk := range s.clientRTKs {
+				ownerKeys.rtkSet.AddRotationKey(rtk)
+			}
+		} else {
+			ownerKeys.rlkSet = clientKeys.rlkSet
+			ownerKeys.rtkSet = clientKeys.rtkSet
+		}
 
 		model, err := s.loadModelFromDisk(ownerID)
 		if err != nil {
@@ -550,6 +645,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		if s.prof != nil {
 			s.prof.Owner = ownerID
 		}
+		s.diagOwner = ownerID
 		result := s.performInferenceWithKeys(encInput, model, ownerKeys)
 		tr.InferencePerOwnerMs[ownerID] = revexp.Ms(time.Since(ti))
 		te := time.Now()
@@ -576,6 +672,9 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	tr.InferenceTotalMs = revexp.Ms(time.Since(inferenceStart)) // includes model/key loading from disk
 	tr.EnsembleMs = ensembleMs
 	tr.EvalLevel, tr.EvalLogScale, tr.EvalParties = ensembleResult.Level(), revexp.LogScale(ensembleResult), len(ensembleResult.Value)-1
+	if s.DiagHook != nil {
+		s.DiagHook("eval", ensembleResult)
+	}
 
 	decryptionStart := time.Now().UnixNano()
 	ctForAgg := ensembleResult.CopyNew()
@@ -651,6 +750,9 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	}
 	tr.AggregateMs = revexp.Ms(time.Since(t))
 	tr.AggLevel = ctForAgg.Level()
+	if s.DiagHook != nil {
+		s.DiagHook("aggregated", ctForAgg)
+	}
 
 	t = time.Now()
 	resultBytes, err := ser.SerializeCiphertext(ctForAgg)
@@ -776,7 +878,10 @@ func conv1Operation(input [6]*mkckks.Ciphertext,
 	if biasEncoding == nil {
 		return nil, fmt.Errorf("bias encoding is nil")
 	}
-	return evaluator.AddNew(result, biasEncoding), nil
+	hook("conv1_lin", result)
+	result = evaluator.AddNew(result, biasEncoding)
+	hook("conv1", result)
+	return result, nil
 }
 
 func conv2Operation(input *mkckks.Ciphertext,
@@ -793,7 +898,7 @@ func conv2Operation(input *mkckks.Ciphertext,
 		return nil, fmt.Errorf("input or bias is nil")
 	}
 
-	result := encryptZero(params, encryptor, pkSet, "client")
+	result := accStart(params, encryptor, pkSet)
 
 	rotatedInputs := make([]*mkckks.Ciphertext, 8)
 	inputHoisted := evaluator.HoistedForm(input)
@@ -802,23 +907,25 @@ func conv2Operation(input *mkckks.Ciphertext,
 	}
 
 	for i := 0; i < 8; i++ {
-		intermediate := encryptZero(params, encryptor, pkSet, "client")
+		intermediate := accStart(params, encryptor, pkSet)
 
 		for j := 0; j < 8; j++ {
 			weightIdx := 8*i + j
 			temp := evaluator.MulRelinNew(rotatedInputs[j], weightEncodings[weightIdx], rlkSet)
-			intermediate = evaluator.AddNew(intermediate, temp)
+			intermediate = accAdd(evaluator, intermediate, temp)
 		}
 
 		rotated := evaluator.RotateNew(intermediate, 256*8*i, rtkSet)
-		result = evaluator.AddNew(result, rotated)
+		result = accAdd(evaluator, result, rotated)
 	}
 
 	rotated128 := evaluator.RotateNew(result, 128, rtkSet)
 	result = evaluator.AddNew(result, rotated128)
 	rotated64 := evaluator.RotateNew(result, 64, rtkSet)
 	result = evaluator.AddNew(result, rotated64)
+	hook("conv2_lin", result)
 	result = evaluator.AddNew(result, biasEncoding)
+	hook("conv2_bias", result)
 
 	maskMsg := mkckks.NewMessage(params)
 	for i := 0; i < 128; i++ {
@@ -826,13 +933,14 @@ func conv2Operation(input *mkckks.Ciphertext,
 			maskMsg.Value[i*256+j] = complex(1.0, 0)
 		}
 	}
-	mask := encryptor.EncodeMsgNew(maskMsg)
+	mask := common.EncodeMsgHP(hpMasks || common.HP("mask"), encryptor, params, maskMsg, params.Scale())
 	result = evaluator.MulPtxtNew(result, mask)
 
 	rotatedNeg64 := evaluator.RotateNew(result, -64, rtkSet)
 	result = evaluator.AddNew(result, rotatedNeg64)
 	rotatedNeg128 := evaluator.RotateNew(result, -128, rtkSet)
 	result = evaluator.AddNew(result, rotatedNeg128)
+	hook("conv2", result)
 
 	return result, nil
 }
@@ -851,7 +959,7 @@ func fc1Operation(input *mkckks.Ciphertext,
 		return nil, fmt.Errorf("input or bias is nil")
 	}
 
-	result := encryptZero(params, encryptor, pkSet, "client")
+	result := accStart(params, encryptor, pkSet)
 
 	rotatedInputs := make([]*mkckks.Ciphertext, 4)
 	inputHoisted := evaluator.HoistedForm(input)
@@ -860,16 +968,16 @@ func fc1Operation(input *mkckks.Ciphertext,
 	}
 
 	for i := 0; i < 4; i++ {
-		intermediate := encryptZero(params, encryptor, pkSet, "client")
+		intermediate := accStart(params, encryptor, pkSet)
 
 		for j := 0; j < 4; j++ {
 			weightIdx := i*4 + j
 			temp := evaluator.MulRelinNew(rotatedInputs[j], weightEncodings[weightIdx], rlkSet)
-			intermediate = evaluator.AddNew(intermediate, temp)
+			intermediate = accAdd(evaluator, intermediate, temp)
 		}
 
 		rotated := evaluator.RotateNew(intermediate, 256*4*i, rtkSet)
-		result = evaluator.AddNew(result, rotated)
+		result = accAdd(evaluator, result, rotated)
 	}
 
 	for _, shift := range []int{16384, 8192, 4096} {
@@ -882,17 +990,20 @@ func fc1Operation(input *mkckks.Ciphertext,
 		result = evaluator.AddNew(result, rotated)
 	}
 
+	hook("fc1_lin", result)
 	result = evaluator.AddNew(result, biasEncoding)
+	hook("fc1_bias", result)
 
 	maskMsg := mkckks.NewMessage(params)
 	for i := 0; i < 512; i++ {
 		maskMsg.Value[i*64] = complex(1.0, 0)
 	}
-	mask := encryptor.EncodeMsgNew(maskMsg)
+	mask := common.EncodeMsgHP(hpMasks || common.HP("mask"), encryptor, params, maskMsg, params.Scale())
 	result = evaluator.MulPtxtNew(result, mask)
 
 	rotatedNeg1 := evaluator.RotateNew(result, -1, rtkSet)
 	result = evaluator.AddNew(result, rotatedNeg1)
+	hook("fc1", result)
 
 	return result, nil
 }
@@ -922,10 +1033,13 @@ func fc2Operation(input *mkckks.Ciphertext,
 		maskMsg.Value[i*4096] = complex(1.0, 0)
 		maskMsg.Value[i*4096+1] = complex(1.0, 0)
 	}
-	mask := encryptor.EncodeMsgNew(maskMsg)
+	hook("fc2_lin", result)
+	mask := common.EncodeMsgHP(hpMasks || common.HP("mask"), encryptor, params, maskMsg, params.Scale())
 	result = evaluator.MulPtxtNew(result, mask)
+	hook("fc2_masked", result)
 
 	result = evaluator.AddNew(result, biasEncoding)
+	hook("fc2", result)
 
 	return result, nil
 }
@@ -1119,29 +1233,48 @@ func (s *CSPServer) loadKeysFromDisk(ownerID string) (*common.StoredKeys, error)
 }
 
 func (s *CSPServer) performInferenceWithKeys(input [6]*mkckks.Ciphertext, model *common.EncryptedModel, keys *ownerKeySet) *mkckks.Ciphertext {
+	if s.DiagHook != nil {
+		stageHook = func(stage string, ct *mkckks.Ciphertext) { s.DiagHook(s.diagOwner+"/"+stage, ct) }
+		defer func() { stageHook = nil }()
+	}
+	if s.DiagAccFirst || s.AccFirst {
+		accFirst = true
+		defer func() { accFirst = false }()
+	}
+	if s.HighPrecEncode {
+		hpMasks = true
+		defer func() { hpMasks = false }()
+	}
+	conv1B, conv2B, fc1B, fc2B := model.Conv1Bias, model.Conv2Bias, model.FC1Bias, model.FC2Bias
+	if alt, ok := s.DiagBiasAlt[s.diagOwner]; s.DiagUseBiasAlt && ok {
+		conv1B, conv2B, fc1B, fc2B = alt[0], alt[1], alt[2], alt[3]
+	}
 	end := s.prof.Begin("conv1", input[0])
-	conv1Out, _ := conv1Operation(input, model.Conv1Weights, model.Conv1Bias, s.evaluator, keys.rlkSet, keys.rtkSet)
+	conv1Out, _ := conv1Operation(input, model.Conv1Weights, conv1B, s.evaluator, keys.rlkSet, keys.rtkSet)
 	end(conv1Out)
 	end = s.prof.Begin("square1", conv1Out)
 	quad1Out := s.evaluator.MulRelinNew(conv1Out, conv1Out, keys.rlkSet)
 	end(quad1Out)
+	hook("square1", quad1Out)
 
 	end = s.prof.Begin("conv2", quad1Out)
-	conv2Out, _ := conv2Operation(quad1Out, model.Conv2Weights, model.Conv2Bias, s.evaluator, s.encryptor, keys.pkSet, keys.rlkSet, keys.rtkSet, s.mkParams)
+	conv2Out, _ := conv2Operation(quad1Out, model.Conv2Weights, conv2B, s.evaluator, s.encryptor, keys.pkSet, keys.rlkSet, keys.rtkSet, s.mkParams)
 	end(conv2Out)
 	end = s.prof.Begin("square2", conv2Out)
 	quad2Out := s.evaluator.MulRelinNew(conv2Out, conv2Out, keys.rlkSet)
 	end(quad2Out)
+	hook("square2", quad2Out)
 
 	end = s.prof.Begin("fc1", quad2Out)
-	fc1Out, _ := fc1Operation(quad2Out, model.FC1Weights, model.FC1Bias, s.evaluator, s.encryptor, keys.pkSet, keys.rlkSet, keys.rtkSet, s.mkParams)
+	fc1Out, _ := fc1Operation(quad2Out, model.FC1Weights, fc1B, s.evaluator, s.encryptor, keys.pkSet, keys.rlkSet, keys.rtkSet, s.mkParams)
 	end(fc1Out)
 	end = s.prof.Begin("square3", fc1Out)
 	fc1Activated := s.evaluator.MulRelinNew(fc1Out, fc1Out, keys.rlkSet)
 	end(fc1Activated)
+	hook("square3", fc1Activated)
 
 	end = s.prof.Begin("fc2", fc1Activated)
-	result, _ := fc2Operation(fc1Activated, model.FC2Weights, model.FC2Bias, s.evaluator, s.encryptor, keys.rlkSet, keys.rtkSet, s.mkParams)
+	result, _ := fc2Operation(fc1Activated, model.FC2Weights, fc2B, s.evaluator, s.encryptor, keys.rlkSet, keys.rtkSet, s.mkParams)
 	end(result)
 
 	return result

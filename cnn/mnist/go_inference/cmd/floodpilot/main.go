@@ -35,6 +35,7 @@ import (
 	"reflect"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -505,7 +506,30 @@ func main() {
 	profile := flag.String("profile", "N15-D60", "CKKS profile")
 	flood := flag.String("flooding", "exact-pow2:49", "flooding spec (pkg/revexp.ParseFlooding)")
 	out := flag.String("out", "", "output dir")
+	mode := flag.String("mode", "final", "final: pre/post-flooding totals (records.jsonl); layers: stage-wise errors (layers.jsonl)")
+	fc1bias := flag.String("fc1bias", "delta", "layers mode: fc1 bias encoding, delta | matched (encoded at the fc1 linear-sum scale S_a; diagnostics) | both (delta then matched, same input ciphertext)")
+	fc2bias := flag.String("fc2bias", "delta", "layers mode: fc2 bias encoding, delta | matched (encoded at the fc2 linear-sum scale S_b; needs --fc1bias matched; diagnostics) | both (delta then matched)")
+	onlyIndex := flag.Int("only-index", -1, "use only the query with this dataset index (from the first --k rows)")
+	flag.BoolVar(&evalOnly, "eval-only", false, "layers mode: measure only the final owner-sum ciphertext (minimal diagnostic)")
+	flag.BoolVar(&releaseEvalKeys, "release-eval-keys", false, "layers mode: owners and client drop their own evaluation keys after sending them (memory)")
+	exactScale := flag.String("exact-scale", "off", "layers mode, needs --fc1bias matched --fc2bias matched --encode big256: off (biases at the float64 metadata scales) | on (biases encoded at the exact rational scales of the linear sums, computed from the actual primes; client decodes at the exact output scale) | both (off then on, same keys, input and weight ciphertexts)")
+	acc := flag.String("acc", "first", "layers mode: CSP accumulator start, first | legacy (Enc(0), diagnostics) | both (same input ciphertext, legacy then first)")
+	encode := flag.String("encode", "float64", "plaintext encoder of client input, owner weights/biases and CSP masks: float64 (Lattigo Encoder, default) | big256 (Lattigo EncoderBigComplex, 256-bit; diagnostics)")
 	flag.Parse()
+	switch *encode {
+	case "float64":
+	case "big256":
+		common.HighPrecEncode = true
+		if v := os.Getenv("HPENC_PARTS"); v != "" { // diagnostics: subset of input,owner,mask
+			common.HighPrecParts = map[string]bool{}
+			for _, p := range strings.Split(v, ",") {
+				common.HighPrecParts[p] = true
+			}
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "--encode: float64 | big256")
+		os.Exit(2)
+	}
 	if *queries == "" || *ckpt == "" || *out == "" {
 		flag.Usage()
 		os.Exit(2)
@@ -538,6 +562,47 @@ func main() {
 	}
 	qs, err := readQueries(*queries, *k)
 	must(err)
+	if *mode == "layers" {
+		accModes := []string{*acc}
+		if *acc == "both" {
+			accModes = []string{"legacy", "first"}
+		}
+		biasModes := []string{*fc1bias}
+		if *fc1bias == "both" {
+			biasModes = []string{"delta", "matched"}
+		}
+		bias2Modes := []string{*fc2bias}
+		if *fc2bias == "both" {
+			bias2Modes = []string{"delta", "matched"}
+		}
+		if *onlyIndex >= 0 {
+			var sel []query
+			for _, q := range qs {
+				if q.index == *onlyIndex {
+					sel = append(sel, q)
+				}
+			}
+			if len(sel) == 0 {
+				must(fmt.Errorf("--only-index %d not among the first %d queries", *onlyIndex, len(qs)))
+			}
+			qs = sel
+		}
+		switch *exactScale {
+		case "off":
+			exactModes = []string{"meta"}
+		case "on":
+			exactModes = []string{"exact"}
+		case "both":
+			exactModes = []string{"meta", "exact"}
+		default:
+			must(fmt.Errorf("--exact-scale: off | on | both"))
+		}
+		if *exactScale != "off" && (*fc1bias != "matched" || *fc2bias != "matched" || !common.HighPrecEncode) {
+			must(fmt.Errorf("--exact-scale needs --fc1bias matched --fc2bias matched --encode big256"))
+		}
+		must(runLayers(params, models, qs, *keysets, *out, fcfg, *profile, *flood, *ckpt, ckptSHA, *queries, accModes, biasModes, bias2Modes))
+		return
+	}
 
 	// reference outputs (independent of keys)
 	refs := make([]vec, len(qs))

@@ -4,6 +4,7 @@ package cifar10_ensemble
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"cnn/cifar10/go_inference/server"
 
 	"github.com/ldsec/lattigo/v2/ckks"
+	"github.com/ldsec/lattigo/v2/ring"
 	"github.com/ldsec/lattigo/v2/rlwe"
 	"github.com/seunghu-kim/snu-mghe/mkckks"
 )
@@ -324,3 +326,35 @@ func RunnerRotations() []int {
 
 // SetupParameters returns the parameters of the published experiments (profile "runner").
 func SetupParameters() mkckks.Parameters { return setupParameters() }
+
+// ProfileParameters returns the CKKS parameters of a named profile:
+//
+//	runner : setupParameters() (the parameters of the published experiments)
+//	N16-D80: candidate for the flooding pilot (revision). Same N = 2^16, LogSlots 15 and rotations as runner;
+//	         Delta = 2^80 from PAIRS of 40-bit primes (mkckks Rescale divides by consecutive primes while
+//	         scale/q >= Delta/2, so every multiplication consumes two primes). Q = one 61-bit base prime + 22
+//	         40-bit primes (10 rescales of NN3 + one spare pair at the output, as runner keeps q1), P = 12 61-bit
+//	         primes (alpha = 6, beta = 4 in mkrlwe with gamma = 2). log2(QP) ~ 1673 (HE-standard ternary bound for
+//	         N = 2^16 at 128-bit classical: 1770; not re-estimated for the P(0) = 1/2 secret).
+func ProfileParameters(name string) (mkckks.Parameters, error) {
+	switch name {
+	case "runner":
+		return setupParameters(), nil
+	case "N16-D80":
+		n2 := 1 << 17
+		p61 := ring.GenerateNTTPrimesP(61, n2, 13)
+		lit := ckks.ParametersLiteral{LogN: 16, LogSlots: 15,
+			Q: append([]uint64{p61[12]}, ring.GenerateNTTPrimesQ(40, n2, 22)...), P: p61[:12],
+			Scale: math.Exp2(80), Sigma: rlwe.DefaultSigma}
+		p, err := ckks.NewParametersFromLiteral(lit)
+		if err != nil {
+			return mkckks.Parameters{}, err
+		}
+		mk := mkckks.NewParameters(p)
+		for _, rot := range RunnerRotations() {
+			mk.AddCRS(rot)
+		}
+		return mk, nil
+	}
+	return mkckks.Parameters{}, fmt.Errorf("unknown CIFAR-10 profile %q (runner, N16-D80)", name)
+}

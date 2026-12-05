@@ -37,11 +37,36 @@ func (a *app) ModuleDir() string { return "cnn/svhn/go_inference" }
 func (a *app) Dim() int          { return 3072 }
 
 func (a *app) SetProfile(name string) error {
-	if name != "runner" {
-		return fmt.Errorf("unknown profile %q (runner)", name)
+	p, err := nn3.ProfileParameters(name)
+	if err != nil {
+		return err
 	}
-	a.profile, a.params = name, nn3.SetupParameters()
+	a.profile, a.params = name, p
 	return nil
+}
+
+// SupportsReleaseEvalKeys implements revexp.MemoryOptions. Owners always clear their keys after enrollment
+// (published runner); the option additionally makes the client drop its evaluation keys after RegisterKeys and
+// the CSP skip its unused global in-memory copies of the owners' keys (it loads them per owner from disk).
+func (a *app) SupportsReleaseEvalKeys() bool { return true }
+
+// NumericsDescription implements revexp.NumericsOptions.
+func (a *app) NumericsDescription(encoding, scaleMode string) (string, error) {
+	d := "float64 encoder (Lattigo v2.3 Encoder)"
+	if encoding == "big256" {
+		d = "256-bit encoder (Lattigo v2.3 EncoderBigComplex, coefficients reduced mod q_j) for the client input, " +
+			"owner weights and biases and CSP masks"
+	}
+	if scaleMode == "exact" {
+		es := common.ComputeExactScales(a.params)
+		d += fmt.Sprintf("; exact scales from the public profile and NN3 circuit (common.ComputeExactScales): first-term "+
+			"accumulators in conv2/fc1; owners encode the conv1/conv2/fc1/fc2 biases at T_k (metadata %.17g, %.17g, %.17g, "+
+			"%.17g); client checks the received level %d / metadata and decodes in 256-bit at T_out",
+			es.Meta[0], es.Meta[1], es.Meta[2], es.Meta[3], es.OutLevel)
+	} else {
+		d += "; biases at Delta; Enc(0) accumulators; client decodes at the float64 metadata scale"
+	}
+	return d, nil
 }
 
 func (a *app) Params() revexp.ParamsInfo {
@@ -55,6 +80,9 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 	a.csp = server.NewCSPServer(a.params)
 	a.csp.OwnerTimeout = cfg.OwnerTimeout
 	a.csp.SetLayerProfile(cfg.LayerProfile)
+	hp, exact := cfg.Encoding == "big256", cfg.ScaleMode == "exact"
+	a.csp.HighPrecEncode, a.csp.AccFirst = hp, exact
+	a.csp.SkipGlobalKeyCopies = cfg.ReleaseEvalKeys // memory option: no unused global copies of the owners' keys
 	addr, err := common.GetAvailableAddress()
 	if err != nil {
 		return st, err
@@ -71,6 +99,7 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 		if err := o.GenerateKeys(); err != nil {
 			return st, err
 		}
+		o.HighPrecEncode, o.ExactBiasScales = hp, exact
 		if err := o.SetFloodingConfig(cfg.Flooding); err != nil {
 			return st, err
 		}
@@ -108,6 +137,7 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 	if err != nil {
 		return st, err
 	}
+	cl.HighPrecEncode, cl.ExactOutScale, cl.ReleaseEvalKeys = hp, exact, cfg.ReleaseEvalKeys
 	if err := cl.GenerateKeys(); err != nil {
 		return st, err
 	}

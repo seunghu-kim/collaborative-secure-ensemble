@@ -3,6 +3,7 @@ package experiment
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
 	"github.com/ldsec/lattigo/v2/ckks"
+	"github.com/ldsec/lattigo/v2/ring"
 	"github.com/ldsec/lattigo/v2/rlwe"
 )
 
@@ -346,3 +348,68 @@ func RunnerRotations() []int {
 
 // SetupParameters returns the parameters of the published experiments (profile "runner").
 func SetupParameters() mkckks.Parameters { return setupParameters() }
+
+// ProfileParameters returns the CKKS parameters of a named profile:
+//
+//	runner : setupParameters() (the parameters of the published experiments: N = 2^14, Delta = 2^34)
+//	N15-D76: candidate for the flooding pilot (revision). N = 2^15 (the HE-standard 128-bit bound of N = 2^14,
+//	         438 bits, cannot hold the chain), LogSlots 13 as runner (same packing and rotations);
+//	         Delta = 2^76 from PAIRS of 38-bit primes (mkckks Rescale divides by consecutive primes while
+//	         scale/q >= Delta/2); Q = one 61-bit base + 16 38-bit primes (7 rescales of NN2 + one spare pair at the
+//	         output, as runner keeps q1), P = 4 50-bit primes. log2(QP) ~ 869 (HE-standard ternary bound for
+//	         N = 2^15 at 128-bit classical: 881; not re-estimated for the P(0) = 1/2 secret).
+//
+// N15-D76-P45 selects four 45-bit special primes with the same Q and scale as N15-D76.
+// N15-D78-P45 is N15-D76-P45 with the initial scale 2^78 instead of 2^76; Q (all primes, same order), P (the four
+// 45-bit primes, same order), the secret and error distributions are unchanged. With 38-bit prime pairs
+// (~2^76) per rescale the scale drifts upward by ~2 bits per rescale; expected output L2, log2 scale ~104.
+func ProfileParameters(name string) (mkckks.Parameters, error) {
+	switch name {
+	case "runner":
+		return setupParameters(), nil
+	case "N15-D76", "N15-D76-P45", "N15-D78-P45":
+		pBits := 50
+		if name != "N15-D76" {
+			pBits = 45
+		}
+		logScale := 76.0
+		if name == "N15-D78-P45" {
+			logScale = 78
+		}
+		n2 := 1 << 16
+		lit := ckks.ParametersLiteral{LogN: 15, LogSlots: 13,
+			Q: append(ring.GenerateNTTPrimesP(61, n2, 1), ring.GenerateNTTPrimesQ(38, n2, 16)...),
+			P: ring.GenerateNTTPrimesP(pBits, n2, 4), Scale: math.Exp2(logScale), Sigma: rlwe.DefaultSigma}
+		p, err := ckks.NewParametersFromLiteral(lit)
+		if err != nil {
+			return mkckks.Parameters{}, err
+		}
+		mk := mkckks.NewParameters(p)
+		for _, rot := range RunnerRotations() {
+			mk.AddCRS(rot)
+		}
+		return mk, nil
+	case "N15-D81-P45":
+		// Q from the lowest level: the 61-bit q0 of N15-D76, one ~40-bit prime, then seven (~40-bit, ~41-bit) pairs;
+		// P = the four 45-bit primes of N15-D76-P45; Delta = 2^81. Every rescale consumes one pair (product ~2^81).
+		n2 := 1 << 16
+		q40 := ring.GenerateNTTPrimesQ(40, n2, 8)
+		q41 := ring.GenerateNTTPrimesQ(41, n2, 7)
+		Q := append(ring.GenerateNTTPrimesP(61, n2, 1), q40[0])
+		for i := 0; i < 7; i++ {
+			Q = append(Q, q40[i+1], q41[i])
+		}
+		lit := ckks.ParametersLiteral{LogN: 15, LogSlots: 13, Q: Q,
+			P: ring.GenerateNTTPrimesP(45, n2, 4), Scale: math.Exp2(81), Sigma: rlwe.DefaultSigma}
+		p, err := ckks.NewParametersFromLiteral(lit)
+		if err != nil {
+			return mkckks.Parameters{}, err
+		}
+		mk := mkckks.NewParameters(p)
+		for _, rot := range RunnerRotations() {
+			mk.AddCRS(rot)
+		}
+		return mk, nil
+	}
+	return mkckks.Parameters{}, fmt.Errorf("unknown FMNIST profile %q (runner, N15-D76, N15-D76-P45, N15-D78-P45, N15-D81-P45)", name)
+}

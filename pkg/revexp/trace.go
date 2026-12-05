@@ -150,7 +150,8 @@ type OwnerSetup struct {
 	EnrollRPCMs    float64 `json:"enroll_rpc_ms"` // includes CSP-side deserialisation (and disk write for CIFAR/SVHN)
 	ReqBytes       int64   `json:"enroll_req_bytes"`
 	ModelBytes     int64   `json:"model_ct_bytes"`
-	KeyBytes       int64   `json:"key_bytes"` // pk + rlk + rotation keys
+	KeyBytes       int64   `json:"key_bytes"`                   // pk + rlk + rotation keys
+	ExtraRPCs      int     `json:"enroll_extra_rpcs,omitempty"` // rotation keys sent in further messages (4 GiB gRPC frame limit)
 }
 
 type ClientSetup struct {

@@ -42,6 +42,9 @@ func (a OpCounts) Plus(b OpCounts) OpCounts {
 type CountingEvaluator struct {
 	*mkckks.Evaluator
 	C OpCounts
+	// AddLog (diagnostics only; nil by default) is called for every AddNew with the operands'
+	// scales and levels, so scale/level alignment of additions can be observed.
+	AddLog func(scaleA, scaleB float64, levelA, levelB int)
 }
 
 func NewCountingEvaluator(params mkckks.Parameters) *CountingEvaluator {
@@ -83,6 +86,9 @@ func (e *CountingEvaluator) HoistedForm(ct *mkckks.Ciphertext) *mkrlwe.HoistedCi
 }
 
 func (e *CountingEvaluator) AddNew(a, b *mkckks.Ciphertext) *mkckks.Ciphertext {
+	if e.AddLog != nil {
+		e.AddLog(a.Scale, b.Scale, a.Level(), b.Level())
+	}
 	e.C.Add++
 	return e.Evaluator.AddNew(a, b)
 }

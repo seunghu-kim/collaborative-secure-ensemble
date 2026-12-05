@@ -46,6 +46,13 @@ type DataOwner struct {
 
 	lastShare revexp.OwnerShareTrace
 	enroll    revexp.OwnerSetup
+
+	// Numerics options of the revision runner (set before EnrollModel; default: the published path).
+	// HighPrecEncode: encode the enrolled weights and biases with the 256-bit encoder (common.EncodeMsgHP).
+	// ExactBiasScales (needs HighPrecEncode): encode the conv1 / conv2 / fc1 / fc2 bias at the exact rational
+	// scale of the linear sum it is added to (common.ComputeExactScales: public profile and circuit only).
+	HighPrecEncode  bool
+	ExactBiasScales bool
 }
 
 // LastShare returns the owner-side cost of the most recent share response.
@@ -153,44 +160,57 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		for j := range encodedConv1Weights[i] {
 			msg.Value[j] = complex(encodedConv1Weights[i][j], 0)
 		}
-		conv1WeightsEnc[i] = encryptor.EncryptMsgNew(msg, d.pk)
+		conv1WeightsEnc[i] = common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), encryptor, d.mkParams, msg, d.pk)
 	}
 
 	conv1BiasMsg := mkckks.NewMessage(d.mkParams)
 	copy(conv1BiasMsg.Value, encodeConv1Bias(modelParams.ConvParams.Conv1.Bias))
-	conv1BiasEnc := encryptor.EncryptMsgNew(conv1BiasMsg, d.pk)
+	var es common.ExactScales
+	if d.ExactBiasScales {
+		if !d.HighPrecEncode {
+			return fmt.Errorf("ExactBiasScales needs HighPrecEncode")
+		}
+		es = common.ComputeExactScales(d.mkParams)
+	}
+	encBias := func(k int, msg *mkckks.Message) *mkckks.Ciphertext {
+		if d.ExactBiasScales {
+			return common.EncryptPtxtAt(encryptor, d.mkParams, common.EncodeMsgExact(d.mkParams, msg, es.T[k], es.Meta[k]), d.pk)
+		}
+		return common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), encryptor, d.mkParams, msg, d.pk)
+	}
+	conv1BiasEnc := encBias(0, conv1BiasMsg)
 
 	var conv2WeightsEnc [64]*mkckks.Ciphertext
 	encodedConv2Weights := encodeConv2Weights(modelParams.ConvParams.Conv2.Weight)
 	for i := 0; i < 64; i++ {
 		msg := mkckks.NewMessage(d.mkParams)
 		copy(msg.Value, encodedConv2Weights[i])
-		conv2WeightsEnc[i] = encryptor.EncryptMsgNew(msg, d.pk)
+		conv2WeightsEnc[i] = common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), encryptor, d.mkParams, msg, d.pk)
 	}
 
 	conv2BiasMsg := mkckks.NewMessage(d.mkParams)
 	copy(conv2BiasMsg.Value, encodeConv2Bias(modelParams.ConvParams.Conv2.Bias))
-	conv2BiasEnc := encryptor.EncryptMsgNew(conv2BiasMsg, d.pk)
+	conv2BiasEnc := encBias(1, conv2BiasMsg)
 
 	var fc1WeightsEnc [16]*mkckks.Ciphertext
 	encodedFC1Weights := encodeFC1Weights(modelParams.ClassifierParams.FC1.Weight)
 	for i := 0; i < 16; i++ {
 		msg := mkckks.NewMessage(d.mkParams)
 		copy(msg.Value, encodedFC1Weights[i])
-		fc1WeightsEnc[i] = encryptor.EncryptMsgNew(msg, d.pk)
+		fc1WeightsEnc[i] = common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), encryptor, d.mkParams, msg, d.pk)
 	}
 
 	fc1BiasMsg := mkckks.NewMessage(d.mkParams)
 	copy(fc1BiasMsg.Value, encodeFC1Bias(modelParams.ClassifierParams.FC1.Bias))
-	fc1BiasEnc := encryptor.EncryptMsgNew(fc1BiasMsg, d.pk)
+	fc1BiasEnc := encBias(2, fc1BiasMsg)
 
 	fc2WeightsMsg := mkckks.NewMessage(d.mkParams)
 	copy(fc2WeightsMsg.Value, encodeFC2Weight(modelParams.ClassifierParams.FC2.Weight))
-	fc2WeightsEnc := encryptor.EncryptMsgNew(fc2WeightsMsg, d.pk)
+	fc2WeightsEnc := common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), encryptor, d.mkParams, fc2WeightsMsg, d.pk)
 
 	fc2BiasMsg := mkckks.NewMessage(d.mkParams)
 	copy(fc2BiasMsg.Value, encodeFC2Bias(modelParams.ClassifierParams.FC2.Bias))
-	fc2BiasEnc := encryptor.EncryptMsgNew(fc2BiasMsg, d.pk)
+	fc2BiasEnc := encBias(3, fc2BiasMsg)
 
 	d.timing.ModelEncryptionStats.AddSample(time.Since(encryptStart))
 	tser := time.Now()
@@ -302,7 +322,25 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		d.enroll.KeyBytes += int64(len(b))
 	}
 	trpc := time.Now()
+	// gRPC frames carry a uint32 length (4 GiB). Large profiles: send the rotation keys in further
+	// messages (the CSP appends them to this owner's keys); the content is unchanged.
+	const maxMsg = 3 << 30
+	var rest [][]byte
+	if d.enroll.ReqBytes > maxMsg {
+		rest, req.RotationKeys = req.RotationKeys, nil
+	}
 	_, err = d.cspClient.EnrollModel(context.Background(), req)
+	for len(rest) > 0 && err == nil {
+		var chunk [][]byte
+		size := 0
+		for len(rest) > 0 && (len(chunk) == 0 || size+len(rest[0]) < 1<<30) {
+			size += len(rest[0])
+			chunk, rest = append(chunk, rest[0]), rest[1:]
+		}
+		_, err = d.cspClient.EnrollModel(context.Background(), &pb.EnrollModelRequest{OwnerId: d.ownerID,
+			RotationKeys: chunk, RequestStartTime: time.Now().UnixNano()})
+		d.enroll.ExtraRPCs++
+	}
 	d.enroll.EnrollRPCMs = revexp.Ms(time.Since(trpc))
 
 	runtime.GC()
@@ -623,4 +661,60 @@ func (d *DataOwner) FloodingConfig() mkrlwe.FloodingConfig {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.flooding
+}
+
+// PlainModel holds the slot vectors that EnrollModel encrypts (diagnostics only).
+type PlainModel struct {
+	Conv1W [6][]complex128
+	Conv1B []complex128
+	Conv2W [64][]complex128
+	Conv2B []complex128
+	FC1W   [16][]complex128
+	FC1B   []complex128
+	FC2W   []complex128
+	FC2B   []complex128
+}
+
+// PlainEncodings returns the exact messages EnrollModel encodes and encrypts, with the same
+// layout functions (parameter pilots that need the plaintext reference of the CSP circuit).
+func PlainEncodings(m *common.ModelParams) *PlainModel {
+	p := &PlainModel{}
+	c1 := encodeConv1Weight(m.ConvParams.Conv1.Weight)
+	for i := 0; i < 6; i++ {
+		p.Conv1W[i] = make([]complex128, len(c1[i]))
+		for j, v := range c1[i] {
+			p.Conv1W[i][j] = complex(v, 0)
+		}
+	}
+	p.Conv1B = encodeConv1Bias(m.ConvParams.Conv1.Bias)
+	c2 := encodeConv2Weights(m.ConvParams.Conv2.Weight)
+	copy(p.Conv2W[:], c2)
+	p.Conv2B = encodeConv2Bias(m.ConvParams.Conv2.Bias)
+	f1 := encodeFC1Weights(m.ClassifierParams.FC1.Weight)
+	copy(p.FC1W[:], f1)
+	p.FC1B = encodeFC1Bias(m.ClassifierParams.FC1.Bias)
+	p.FC2W = encodeFC2Weight(m.ClassifierParams.FC2.Weight)
+	p.FC2B = encodeFC2Bias(m.ClassifierParams.FC2.Bias)
+	return p
+}
+
+// DiagEncryptBiasesAtScales (diagnostics only): the conv1, conv2, fc1 and fc2 biases with the slot layout
+// of EnrollModel, each encoded at the given scale (EncodeMsgNewScale; EncryptMsgNewScale would encode at
+// the default scale) and encrypted under the owner key at the top level. Call before ClearKeys.
+func (d *DataOwner) DiagEncryptBiasesAtScales(m *common.ModelParams, scales [4]float64) [4]*mkckks.Ciphertext {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	p := PlainEncodings(m)
+	var out [4]*mkckks.Ciphertext
+	for k, v := range [][]complex128{p.Conv1B, p.Conv2B, p.FC1B, p.FC2B} {
+		msg := mkckks.NewMessage(d.mkParams)
+		copy(msg.Value, v)
+		pt := common.EncodeMsgHP(d.HighPrecEncode || common.HP("owner"), d.encryptor, d.mkParams, msg, scales[k])
+		idset := mkrlwe.NewIDSet()
+		idset.Add(d.pk.ID)
+		ct := mkckks.NewCiphertext(d.mkParams, idset, d.mkParams.MaxLevel(), scales[k])
+		d.encryptor.EncryptPtxt(pt, d.pk, ct)
+		out[k] = ct
+	}
+	return out
 }

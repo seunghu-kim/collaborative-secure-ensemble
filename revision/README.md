@@ -143,8 +143,34 @@ for DS in mnist fmnist svhn cifar10; do (cd cnn/$DS/go_inference && go build -o 
 O=$CSE_OUT_ROOT BIN=$BIN K=200 PY=python revision/scripts/he_batch.sh mnist <profile> <flooding> 22
 ```
 
+Several machines (`revision/scripts/he_plan.py`; every machine runs the same commit from a clean checkout, with the
+same HE bundles and the same `he/indices` + `he/queries` files):
+
+```bash
+# conditions file: profile and exact sigma^2 per condition (null = undecided -> NOT READY, no command)
+python revision/scripts/he_plan.py plan --conditions C.json --servers srv1,srv2 --out-root $CSE_OUT_ROOT --out plan.json
+python revision/scripts/he_plan.py commands --plan plan.json --machine srv1 --dry-run > dry.sh   # then without --dry-run
+O=$CSE_OUT_ROOT BIN=$BIN PY=python bash dry.sh
+# copy each machine's $O/he/runs/main to collect/<machine>/, then
+python revision/scripts/he_plan.py aggregate --plan plan.json --collect collect --out agg
+```
+
+Build the runners on each machine for its own OS/arch (`go build` uses the host's GOOS/GOARCH), e.g.
+`cd cnn/<ds>/go_inference && go build -o $BIN/revrun_<ds> ./cmd/revrun` on macOS/arm64 and on Linux/amd64.
+Calibration tools (pre-flooding error B_obs on validation inputs): `cmd/nn2diag` (F-MNIST), `cmd/nn3diag`
+(SVHN, CIFAR-10), `cmd/floodpilot --mode layers` (MNIST, summary `revision/scripts/flood_pilot_summary.py`);
+plaintext reference for validation runs: `revision/scripts/val_plain_logits.py`.
+
+GPU-server helpers around `server_run.sh` (`revision/scripts/server/`, paths in `env.example.sh`):
+`sched/scheduler.py` (parallel single-condition calls, then the official stage pass), `stab/stab.py` (R1/R2
+stability rule, reruns, main runs of changed groups), `audit/stability_audit.py`, `final/assemble_final_root.py`,
+`final/post_and_pack.sh`, `final/stability_summary.py`, `final/verify_final_root.py` (read-only checks),
+`he/make_he_bundles.sh` (HE input bundles).
+
 ## 7. Tests
 
 ```bash
 cd revision && python -m pytest -q tests        # or: python tests/test_scaffold.py  (SCAFFOLD option II / FedAvg checks)
+PYN=python revision/scripts/test_he_batch.sh <MNIST n=2 go checkpoint dir>   # HE batch runner (no inference)
+revision/scripts/test_he_plan.sh <MNIST n=2 go checkpoint dir>               # multi-machine plan / dry run / aggregation
 ```

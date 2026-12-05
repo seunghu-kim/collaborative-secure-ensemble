@@ -126,7 +126,8 @@ func writeSummary(dir string, man Manifest) error {
 	}
 	out := map[string]interface{}{"dataset": man.Dataset, "k_completed": len(seen), "k_requested": man.K,
 		"acc_he_vs_labels": 100 * float64(correct) / math.Max(1, float64(len(seen))), "owners": man.Owners,
-		"key_mode": man.KeyMode, "flooding": man.Flooding.String, "ckks_profile": man.CKKS.Profile,
+		"key_mode": man.KeyMode, "flooding": man.Flooding.String, "flooding_sigma2": man.Flooding.Sigma2, "ckks_profile": man.CKKS.Profile,
+		"encoding": man.Numerics.normalized().Encoding, "scale_mode": man.Numerics.normalized().ScaleMode,
 		"byte_accounting": "protobuf-serialised message size (proto.Size) of each RPC; excludes gRPC/HTTP2/TCP framing",
 		"timing_scope": "wall clock in one process on one host; owners, CSP and client talk gRPC over loopback, so " +
 			"network transfer time is not representative of a WAN",

@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -39,6 +40,15 @@ type Client struct {
 	pk   *mkrlwe.PublicKey
 	rlk  *mkrlwe.RelinearizationKey
 	rtks map[int]*mkrlwe.RotationKey
+
+	// Numerics options of the revision runner: HighPrecEncode (256-bit input encoding), ExactOutScale (decode at
+	// the exact output scale from common.ComputeExactScales after checking level and metadata), ReleaseEvalKeys
+	// (drop the own relinearization / rotation keys after RegisterKeys; setup key mode only).
+	HighPrecEncode  bool
+	ExactOutScale   bool
+	ReleaseEvalKeys bool
+	keysReleased    bool
+	exact           *common.ExactScales
 
 	cspClient pb.CSPServiceClient
 	mu        sync.RWMutex
@@ -95,6 +105,11 @@ func (c *Client) RegisterKeys() (revexp.ClientSetup, error) {
 	}
 	st.RegisterMs = revexp.Ms(time.Since(t))
 	c.SendKeysPerQuery = false
+	if c.ReleaseEvalKeys {
+		req, pk, rlk, rtks = nil, nil, nil, nil
+		c.rlk, c.rtks, c.keysReleased = nil, map[int]*mkrlwe.RotationKey{}, true
+		debug.FreeOSMemory()
+	}
 	return st, nil
 }
 
@@ -203,6 +218,9 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	serializationStart := time.Now().UnixNano()
 	ts := time.Now()
 	req := &pb.InferenceRequest{ClientId: c.clientID, SerializationStartTime: serializationStart}
+	if c.SendKeysPerQuery && c.keysReleased {
+		return nil, fmt.Errorf("evaluation keys were released after registration; cannot send them per query")
+	}
 	if c.SendKeysPerQuery {
 		pkBytes, rlkBytes, allRtkBytes, n, err := c.serializeKeys()
 		if err != nil {
@@ -240,14 +258,29 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	decryptStart := time.Now()
 	skSet := mkrlwe.NewSecretKeySet()
 	skSet.AddSecretKey(c.sk)
-	result := c.decryptor.Decrypt(encResult, skSet)
+	scores := make([]float64, 10)
+	if c.ExactOutScale {
+		if !c.HighPrecEncode {
+			return nil, fmt.Errorf("ExactOutScale needs HighPrecEncode")
+		}
+		if c.exact == nil {
+			es := common.ComputeExactScales(c.mkParams)
+			c.exact = &es
+		}
+		if encResult.Level() != c.exact.OutLevel || encResult.Scale != c.exact.Meta[2] {
+			return nil, fmt.Errorf("exact output scale: received level %d scale %.17g, expected level %d metadata %.17g",
+				encResult.Level(), encResult.Scale, c.exact.OutLevel, c.exact.Meta[2])
+		}
+		vals := common.DecodeExact(c.mkParams, c.decryptor.DecryptToPtxt(encResult, skSet), encResult.Level(), encResult.Scale, c.exact.T[2])
+		copy(scores, vals[:10])
+	} else {
+		result := c.decryptor.Decrypt(encResult, skSet)
+		for i := 0; i < 10; i++ {
+			scores[i] = real(result.Value[i])
+		}
+	}
 	c.timing.DecryptionStats.AddSample(time.Since(decryptStart))
 	c.timing.TotalDecryptionStats.AddSample(time.Since(time.Unix(0, resp.DecryptionProtocolStartTime)))
-
-	scores := make([]float64, 10)
-	for i := 0; i < 10; i++ {
-		scores[i] = real(result.Value[i])
-	}
 	tr.DecryptMs = revexp.Ms(time.Since(decryptStart))
 	tr.TotalMs = revexp.Ms(time.Since(tAll))
 	c.last = tr
@@ -258,7 +291,7 @@ func (c *Client) encryptInput(input []float64) (*mkckks.Ciphertext, error) {
 	msg := mkckks.NewMessage(c.mkParams)
 	encoded := encodeImage(input)
 	copy(msg.Value, encoded)
-	return c.encryptor.EncryptMsgNew(msg, c.pk), nil
+	return common.EncryptMsgHP(c.HighPrecEncode || common.HP("input"), c.encryptor, c.mkParams, msg, c.pk), nil
 }
 
 func encodeImage(pixels []float64) []complex128 {
@@ -303,3 +336,6 @@ func encodeImage(pixels []float64) []complex128 {
 	copy(result[4096:], result[:4096])
 	return result
 }
+
+// EncodeImage (diagnostics) exposes the input slot layout of encryptInput.
+func EncodeImage(pixels []float64) []complex128 { return encodeImage(pixels) }

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -51,7 +52,12 @@ type AppConfig struct {
 	KeyMode      string // "setup": client keys registered once before the queries; "per-query": sent with every request (legacy)
 	OwnerTimeout time.Duration
 	LayerProfile string // none | basic | detailed
-	OutDir       string // run output directory (scratch space, e.g. the CSP's on-disk model store)
+	Encoding     string // float64 (default, published path) | big256 (256-bit encoder for every plaintext)
+	ScaleMode    string // metadata (default: biases at Delta, decode at the float64 metadata scale) | exact
+	// ReleaseEvalKeys: owners and client drop their own evaluation keys once the CSP has them (memory only;
+	// the protocol messages and the arithmetic are unchanged).
+	ReleaseEvalKeys bool
+	OutDir          string // run output directory (scratch space, e.g. the CSP's on-disk model store)
 }
 
 // App is implemented by every application binary (MNIST, FMNIST, SVHN, CIFAR-10).
@@ -65,6 +71,16 @@ type App interface {
 	Query(x []float64) ([]float64, ClientTrace, CSPTrace, error)
 	Close()
 }
+
+// NumericsOptions is implemented by applications that support the --encode / --scale options
+// (non-default values are refused for the others).
+type NumericsOptions interface {
+	// NumericsDescription describes what encoding and scale mode mean for this application (manifest).
+	NumericsDescription(encoding, scaleMode string) (string, error)
+}
+
+// MemoryOptions is implemented by applications that support --release-eval-keys.
+type MemoryOptions interface{ SupportsReleaseEvalKeys() bool }
 
 // ParamsProfiles lets an application expose several CKKS parameter profiles.
 type ParamsProfiles interface {
@@ -91,16 +107,43 @@ type Manifest struct {
 	K               int             `json:"k"`
 	KHistory        []int           `json:"k_history"`
 	IndexPrefix     []int           `json:"index_order_prefix"`
+	IndexOffset     int             `json:"index_offset"` // the run takes list entries [offset, offset+k)
 	Queries         string          `json:"queries_file"`
 	PreprocessingID string          `json:"preprocessing_id"`
 	CKKS            ParamsInfo      `json:"ckks"`
 	Flooding        floodingRec     `json:"flooding"`
 	KeyMode         string          `json:"key_mode"`
+	Numerics        numericsRec     `json:"numerics"`
+	Memory          memoryRec       `json:"memory"`
 	Aggregation     string          `json:"aggregation"`
 	CodeVersion     codeVersion     `json:"code_version"`
 	RunnerCmd       string          `json:"runner_cmd"`
 	Tag             string          `json:"tag"`
 	Created         string          `json:"created"`
+}
+
+type memoryRec struct {
+	ReleaseEvalKeys bool   `json:"release_eval_keys"`
+	GOMEMLIMIT      string `json:"gomemlimit_env"`
+	GOGC            string `json:"gogc_env"`
+}
+
+type numericsRec struct {
+	Encoding    string `json:"encoding"`   // float64 | big256
+	ScaleMode   string `json:"scale_mode"` // metadata | exact
+	Description string `json:"description"`
+}
+
+// normalized: manifests written before the numerics options existed used the defaults.
+func (n numericsRec) normalized() numericsRec {
+	if n.Encoding == "" {
+		n.Encoding = "float64"
+	}
+	if n.ScaleMode == "" {
+		n.ScaleMode = "metadata"
+	}
+	n.Description = ""
+	return n
 }
 
 type floodingRec struct {
@@ -171,7 +214,12 @@ func Main(app App, args []string) error {
 	n := fs.Int("n", 0, "number of owners in the checkpoint set")
 	ownersFlag := fs.String("owners", "", "0-based owner subset that takes part (default: all n); e.g. 0,1,2,3,4,5,6")
 	profile := fs.String("profile", "runner", "CKKS parameter profile")
-	flood := fs.String("flooding", "legacy", "flooding noise: legacy | exact-pow2:<log2 sigma> | wide:<log2 sigma>,<tailcut> | uniform:<log2 bound>")
+	flood := fs.String("flooding", "legacy", "flooding noise: legacy | exact-pow2:<log2 sigma> | exact-sigma2:<rational sigma^2> | wide:<log2 sigma>,<tailcut> | uniform:<log2 bound>")
+	encoding := fs.String("encode", "float64", "plaintext encoder: float64 (published path) | big256 (256-bit encoder for input, weights, biases and masks)")
+	scaleMode := fs.String("scale", "metadata", "scale handling: metadata (published path) | exact (biases at the exact rational linear-sum scales from the public profile and circuit; client decodes at the exact output scale; needs --encode big256)")
+	releaseKeys := fs.Bool("release-eval-keys", false, "memory option: owners and client drop their own relinearization/rotation keys after sending them to the CSP (needs --key-mode setup)")
+	offset := fs.Int("offset", 0, "skip the first <offset> entries of the index list: the run takes entries [offset, offset+k) (e.g. Mac 0/100, server 100/100 of the fixed 200)")
+	dryRun := fs.Bool("dry-run", false, "write and check the manifest (options, checkpoints, index selection), print the selection and exit before key generation")
 	keyMode := fs.String("key-mode", "setup", "setup: client keys registered once before the queries; per-query: sent with each request (legacy)")
 	layerProfile := fs.String("layer-profile", "basic", "none | basic (per-layer time/ops/levels) | detailed (+ Go heap after each layer)")
 	out := fs.String("out", "", "output directory (manifest.json, samples.jsonl, failures.jsonl, segments.jsonl, summary.json)")
@@ -196,6 +244,30 @@ func Main(app App, args []string) error {
 	fcfg, err := ParseFlooding(*flood)
 	if err != nil {
 		return err
+	}
+	num := numericsRec{Encoding: *encoding, ScaleMode: *scaleMode}
+	if (*encoding != "float64" && *encoding != "big256") || (*scaleMode != "metadata" && *scaleMode != "exact") {
+		return fmt.Errorf("--encode float64|big256, --scale metadata|exact")
+	}
+	if *scaleMode == "exact" && *encoding != "big256" {
+		return fmt.Errorf("--scale exact needs --encode big256")
+	}
+	if no, ok := app.(NumericsOptions); ok {
+		d, err := no.NumericsDescription(*encoding, *scaleMode)
+		if err != nil {
+			return err
+		}
+		num.Description = d
+	} else if *encoding != "float64" || *scaleMode != "metadata" {
+		return fmt.Errorf("%s supports only --encode float64 --scale metadata", app.Dataset())
+	}
+	if *releaseKeys {
+		if mo, ok := app.(MemoryOptions); !ok || !mo.SupportsReleaseEvalKeys() {
+			return fmt.Errorf("%s does not support --release-eval-keys", app.Dataset())
+		}
+		if *keyMode != "setup" {
+			return fmt.Errorf("--release-eval-keys needs --key-mode setup")
+		}
 	}
 	if *keyMode != "setup" && *keyMode != "per-query" {
 		return fmt.Errorf("--key-mode must be setup or per-query")
@@ -253,10 +325,11 @@ func Main(app App, args []string) error {
 		if li.Dataset != app.Dataset() || sha256Ints(li.Order) != li.SHA256 || li.SHA256 != side.IndexListSHA {
 			return fmt.Errorf("index list %s does not match the dataset / its hash / the queries file", listPath)
 		}
-		if *k > len(li.Order) {
-			return fmt.Errorf("--k %d exceeds the list length %d", *k, len(li.Order))
+		sel, err := SelectRange(li.Order, *offset, *k)
+		if err != nil {
+			return err
 		}
-		order, listSHA = li.Order[:*k], li.SHA256
+		order, listSHA = sel, li.SHA256
 	}
 	seen := map[int]bool{}
 	for _, v := range order {
@@ -308,8 +381,9 @@ func Main(app App, args []string) error {
 	cv.SourceSHA256 = sourceHash(repoRoot, app.ModuleDir())
 	man := Manifest{Dataset: app.Dataset(), App: app.ModuleDir(), RepoRoot: repoRoot, NOwnersCkpt: *n, Owners: ownerIdx,
 		Checkpoints: ckrecs, IndexSource: source, IndexList: relTo(repoRoot, listPath), IndexListSHA: listSHA, K: *k,
-		KHistory: []int{*k}, IndexPrefix: order, Queries: relTo(repoRoot, *queries), PreprocessingID: side.PreprocessingID,
-		CKKS: app.Params(), Flooding: floodRec(*flood, fcfg), KeyMode: *keyMode,
+		KHistory: []int{*k}, IndexPrefix: order, IndexOffset: *offset, Queries: relTo(repoRoot, *queries), PreprocessingID: side.PreprocessingID,
+		CKKS: app.Params(), Flooding: floodRec(*flood, fcfg), KeyMode: *keyMode, Numerics: num,
+		Memory:      memoryRec{ReleaseEvalKeys: *releaseKeys, GOMEMLIMIT: os.Getenv("GOMEMLIMIT"), GOGC: os.Getenv("GOGC")},
 		Aggregation: "sum of the owners' encrypted logits (CSP), argmax after the client's final decryption",
 		CodeVersion: cv, RunnerCmd: strings.Join(os.Args, " "), Tag: *tag, Created: time.Now().Format(time.RFC3339)}
 
@@ -337,6 +411,11 @@ func Main(app App, args []string) error {
 	}
 	if err := writeJSON(manPath, man); err != nil {
 		return err
+	}
+	if *dryRun {
+		fmt.Printf("[%s] dry run: manifest %s; offset %d, k %d, indices %v; numerics %+v; memory %+v; flooding %s (sigma2 %s)\n",
+			app.Dataset(), manPath, *offset, len(order), order, man.Numerics, man.Memory, man.Flooding.Spec, man.Flooding.Sigma2)
+		return nil
 	}
 
 	// ---------------- what is already done
@@ -369,7 +448,7 @@ func Main(app App, args []string) error {
 
 	// ---------------- setup (one-time per process)
 	t0 := time.Now()
-	st, err := app.Setup(owners, AppConfig{Flooding: fcfg, KeyMode: *keyMode, OwnerTimeout: *ownerTimeout, LayerProfile: *layerProfile, OutDir: *out})
+	st, err := app.Setup(owners, AppConfig{Flooding: fcfg, Encoding: *encoding, ScaleMode: *scaleMode, ReleaseEvalKeys: *releaseKeys, KeyMode: *keyMode, OwnerTimeout: *ownerTimeout, LayerProfile: *layerProfile, OutDir: *out})
 	if err != nil {
 		return fmt.Errorf("setup: %v", err)
 	}
@@ -444,6 +523,13 @@ func ParseFlooding(s string) (mkrlwe.FloodingConfig, error) {
 			return mkrlwe.FloodingConfig{}, fmt.Errorf("bad %q", s)
 		}
 		return mkrlwe.ExactDiscreteGaussianFloodingConfigPow2(uint(v)), nil
+	case strings.HasPrefix(s, "exact-sigma2:"):
+		// exact discrete Gaussian with a rational sigma^2 given as "a" or "a/b" (big.Rat syntax)
+		r, ok := new(big.Rat).SetString(strings.TrimPrefix(s, "exact-sigma2:"))
+		if !ok || r.Sign() <= 0 {
+			return mkrlwe.FloodingConfig{}, fmt.Errorf("bad %q", s)
+		}
+		return mkrlwe.ExactDiscreteGaussianFloodingConfig(r), nil
 	case strings.HasPrefix(s, "wide:"):
 		p := strings.Split(strings.TrimPrefix(s, "wide:"), ",")
 		if len(p) != 2 {
@@ -499,7 +585,12 @@ func compatible(old, cur Manifest, allowCode bool) error {
 	chk("preprocessing_id", old.PreprocessingID, cur.PreprocessingID)
 	chk("ckks", old.CKKS, cur.CKKS)
 	chk("flooding", old.Flooding.String, cur.Flooding.String)
+	chk("flooding_sigma2", old.Flooding.Sigma2, cur.Flooding.Sigma2)
+	chk("numerics", old.Numerics.normalized(), cur.Numerics.normalized())
 	chk("key_mode", old.KeyMode, cur.KeyMode)
+	chk("index_offset", old.IndexOffset, cur.IndexOffset)
+	// timing runs: never mix memory settings (release of evaluation keys, Go GC environment) in one directory
+	chk("memory", old.Memory, cur.Memory)
 	if !allowCode {
 		chk("source_sha256", old.CodeVersion.SourceSHA256, cur.CodeVersion.SourceSHA256)
 	}
@@ -801,3 +892,11 @@ func peakRSSMB() float64 {
 
 // PeakRSSMB is the process peak resident set size in MiB (-1 if unavailable).
 func PeakRSSMB() float64 { return peakRSSMB() }
+
+// SelectRange returns the list entries [offset, offset+k), refusing ranges outside the list.
+func SelectRange(order []int, offset, k int) ([]int, error) {
+	if offset < 0 || k <= 0 || offset+k > len(order) {
+		return nil, fmt.Errorf("index range [%d, %d) is outside the list of %d entries", offset, offset+k, len(order))
+	}
+	return append([]int(nil), order[offset:offset+k]...), nil
+}
