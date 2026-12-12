@@ -5,8 +5,7 @@ and Go runners (`cnn/<ds>/go_inference/cmd/revrun`, `logistic_regression/go_infe
 for the encrypted-share protocol. Shared Go measurement code: `pkg/revexp`.
 
 Plaintext experiments run on a GPU server; the outputs are copied to the Mac, where the HE runs read them.
-Local-only material (`claude_reports/`) and outputs (`revision/outputs/`, `revision/data/`) are not in
-the repository.
+Outputs (`revision/outputs/`, `revision/data/`) are not in the repository.
 
 ## 1. Server setup
 
@@ -158,7 +157,7 @@ python revision/scripts/he_plan.py aggregate --plan plan.json --collect collect 
 Build the runners on each machine for its own OS/arch (`go build` uses the host's GOOS/GOARCH), e.g.
 `cd cnn/<ds>/go_inference && go build -o $BIN/revrun_<ds> ./cmd/revrun` on macOS/arm64 and on Linux/amd64.
 Calibration tools (pre-flooding error B_obs on validation inputs): `cmd/nn2diag` (F-MNIST), `cmd/nn3diag`
-(SVHN, CIFAR-10), `cmd/floodpilot --mode layers` (MNIST, summary `revision/scripts/flood_pilot_summary.py`);
+(SVHN, CIFAR-10 NN3/NN3Res), `cmd/floodpilot --mode layers` (MNIST, summary `revision/scripts/flood_pilot_summary.py`);
 plaintext reference for validation runs: `revision/scripts/val_plain_logits.py`.
 
 GPU-server helpers around `server_run.sh` (`revision/scripts/server/`, paths in `env.example.sh`):
@@ -173,4 +172,50 @@ stability rule, reruns, main runs of changed groups), `audit/stability_audit.py`
 cd revision && python -m pytest -q tests        # or: python tests/test_scaffold.py  (SCAFFOLD option II / FedAvg checks)
 PYN=python revision/scripts/test_he_batch.sh <MNIST n=2 go checkpoint dir>   # HE batch runner (no inference)
 revision/scripts/test_he_plan.sh <MNIST n=2 go checkpoint dir>               # multi-machine plan / dry run / aggregation
+(cd cnn/cifar10/go_inference && go test ./common ./server -run 'TestExactScales|TestCheckModelProfile|TestForEachBounded')
 ```
+
+## 8. HE profiles, flooding, NN3Res and parallel owner evaluation
+
+Profiles and owner flooding (`revision/he_profiles.json`): N15-D100 (MNIST, b = 25), N15-D81-P45 (F-MNIST, b = 27),
+N16-D80 (SVHN, CIFAR-10 NN3, b = 22), N16-R24A (CIFAR-10 NN3Res, b = 22); q = 200, kappa = 40,
+sigma^2 = 200 * 2^(80 + 2b), passed as `--flooding exact-sigma2:<sigma^2>`. b is derived from pre-flooding
+diagnostics on validation inputs with fresh keys (`cmd/nn3diag --modes E`, `cmd/floodpilot --mode layers`):
+
+```bash
+python revision/scripts/flooding_from_bobs.py --floor <floor of the profile> <nn3diag out dir> ...  # b, exact sigma^2
+(cd cnn/cifar10/go_inference && go run ./cmd/profileinfo --keysizes N16-D80 N16-R24A) > params.json  # primes, gadget, key sizes
+sage -python revision/scripts/security_estimate.sage.py params.json security.json --estimator <lattice-estimator>
+```
+
+NN3Res (CIFAR-10): NN3 + one residual block h + conv1x1_b(x^2(conv1x1_a(h))) after the second x^2
+(`cse_rev.models.NN3Res`). The HE block keeps the 128x8x8 slot layout (channel-diagonal 1x1 convolutions with an
+8x16 baby-step/giant-step schedule on the existing rotation keys, residual weights encrypted at their level of use,
+skip branch aligned to the exact scale) and needs the N16-R24A profile (13 rescale pairs).
+
+```bash
+python revision/scripts/train_nn3res.py --out-root $CSE_OUT_ROOT \
+    --nn3-run $CSE_OUT_ROOT/runs/cifar10/n2_balanced/seed0/ours_bs_er_b0.05            # -> .../nn3res_bs_er_b0.05
+revrun_cifar10 --model nn3res --profile N16-R24A --flooding exact-sigma2:<sigma^2 of N16-R24A> \
+    --encode big256 --scale exact --release-eval-keys --key-mode setup --ckpt-dir <nn3res go dir> --n 2 ...
+python revision/scripts/val_plain_logits.py cifar10 <queries.csv> <go ckpt dir> <n> <indices> <run dir>
+```
+
+CIFAR-10 runner options (recorded in the manifest as `app_options`; defaults reproduce the published path):
+
+| option | default | meaning |
+|---|---|---|
+| `--model nn3\|nn3res` | nn3 | model; checked against the checkpoints (res_params) and the profile |
+| `--workers W` | 1 | owners evaluated concurrently by the CSP within one query (W > 1 needs `--encode big256 --scale exact`) |
+| `--verify-sequential` | off | diagnostic (W > 1): also evaluate sequentially; compares the encrypted owner sums coefficient by coefficient |
+| `--csp-memory published\|lean` | published | lean: record store without gob message buffers, rotation-key continuations appended, model read back one ciphertext at a time, freed memory returned to the OS after each owner |
+| `--drop-page-cache` | off | Linux: drop the page cache of the CSP store files |
+
+Per query, `samples.jsonl` holds `csp.parallel`: workers, `csp_wall_ms` (first model/key loading -> encrypted owner
+sum; real elapsed time), `first_eval_start_to_owner_sum_ms`, the sums of the owners' loading and evaluation times,
+the per-owner schedule and, with `--verify-sequential`, the comparison. `csp.inference_total_ms`,
+`model_load_per_owner_ms` and `inference_per_owner_ms` keep their published meaning. Each manifest records
+`code_version.binary_sha256` and the binary's VCS stamp; `provenance` is `consistent` only for a binary built from
+the clean commit of `--repo-root`. Communication per condition: `revision/scripts/comm_summary.py <run dirs>`;
+per-run costs: `revision/scripts/cost_summary.py <run dir>`. Memory diagnostics (off by default):
+`CSE_MEMPROBE=<file.jsonl>` and `CSE_HEAPPROF=<dir>` for `revrun` / `nn3diag` (CIFAR-10).

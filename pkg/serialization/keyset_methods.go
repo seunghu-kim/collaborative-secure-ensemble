@@ -5,6 +5,7 @@ import (
 	"encoding/gob"
 	"fmt"
 
+	"github.com/ldsec/lattigo/v2/rlwe"
 	"github.com/seunghu-kim/snu-mghe/mkrlwe"
 )
 
@@ -62,12 +63,16 @@ func SerializePublicKey(pk *mkrlwe.PublicKey) ([]byte, error) {
 
 // DeserializePublicKey deserializes a PublicKey
 func DeserializePublicKey(data []byte, params mkrlwe.Parameters) (*mkrlwe.PublicKey, error) {
-	var pkBytes PublicKeyBytes
+	// The destination byte slice is sized up front: gob grows a []byte it has to allocate in small steps (a large key
+	// would be copied many times); with enough capacity it decodes in place. Same wire format, same values.
+	pkBytes := PublicKeyBytes{Value: make([]byte, 0, len(data))}
 	if err := gob.NewDecoder(bytes.NewBuffer(data)).Decode(&pkBytes); err != nil {
 		return nil, err
 	}
 
-	pk := mkrlwe.NewPublicKey(params, pkBytes.ID)
+	// The polynomials are allocated by DecodePolyNew; preallocating them (mkrlwe.NewPublicKey) would allocate the
+	// key twice.
+	pk := &mkrlwe.PublicKey{ID: pkBytes.ID}
 	pt := 0
 	for i := 0; i < 2; i++ {
 		inc, err := pk.Value[i].DecodePolyNew(pkBytes.Value[pt:])
@@ -122,12 +127,20 @@ func SerializeRelinearizationKey(rlk *mkrlwe.RelinearizationKey) ([]byte, error)
 
 // DeserializeRelinearizationKey deserializes a RelinearizationKey
 func DeserializeRelinearizationKey(data []byte, params mkrlwe.Parameters) (*mkrlwe.RelinearizationKey, error) {
+	// destination sized up front (see DeserializePublicKey); the three switching keys have the same size
 	var rlkBytes RelinearizationKeyBytes
+	for i := range rlkBytes.Value {
+		rlkBytes.Value[i] = make([]byte, 0, len(data)/3+64)
+	}
 	if err := gob.NewDecoder(bytes.NewBuffer(data)).Decode(&rlkBytes); err != nil {
 		return nil, err
 	}
 
-	rlk := mkrlwe.NewRelinearizationKey(params, rlkBytes.ID)
+	beta := params.Beta(params.QCount() - 1)
+	rlk := &mkrlwe.RelinearizationKey{ID: rlkBytes.ID} // polynomials allocated once, by DecodePolyNew
+	for i := range rlk.Value {
+		rlk.Value[i] = &mkrlwe.SwitchingKey{Value: make([]rlwe.PolyQP, beta)}
+	}
 	for i := 0; i < 3; i++ {
 		pt := 0
 		beta := len(rlk.Value[i].Value)
@@ -179,12 +192,14 @@ func SerializeRotationKey(rtk *mkrlwe.RotationKey) ([]byte, error) {
 
 // DeserializeRotationKey deserializes a RotationKey
 func DeserializeRotationKey(data []byte, params mkrlwe.Parameters) (*mkrlwe.RotationKey, error) {
-	var rtkBytes RotationKeyBytes
+	rtkBytes := RotationKeyBytes{Value: make([]byte, 0, len(data))} // sized up front (see DeserializePublicKey)
 	if err := gob.NewDecoder(bytes.NewBuffer(data)).Decode(&rtkBytes); err != nil {
 		return nil, err
 	}
 
-	rtk := mkrlwe.NewRotationKey(params, rtkBytes.RotIdx, rtkBytes.ID)
+	// polynomials allocated once, by DecodePolyNew (mkrlwe.NewRotationKey would preallocate every digit)
+	rtk := &mkrlwe.RotationKey{ID: rtkBytes.ID, RotIdx: rtkBytes.RotIdx,
+		Value: &mkrlwe.SwitchingKey{Value: make([]rlwe.PolyQP, params.Beta(params.QCount()-1))}}
 	pt := 0
 	beta := len(rtk.Value.Value)
 

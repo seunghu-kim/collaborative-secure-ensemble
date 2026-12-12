@@ -74,23 +74,30 @@ func DeserializeCiphertext(data []byte, params mkckks.Parameters) (*mkckks.Ciphe
 		idset.Add(id)
 	}
 
-	// Get the level from the first poly (they should all be the same level)
-	firstPoly := new(ring.Poly)
-	if err := firstPoly.UnmarshalBinary(ctBytes.PolyBytes["0"]); err != nil {
+	// Every polynomial is decoded once into its own allocation. Parties of the ID set without a serialized polynomial
+	// get a zero polynomial at the ciphertext's level, as mkckks.NewCiphertext would give them.
+	first := new(ring.Poly)
+	if err := first.UnmarshalBinary(ctBytes.PolyBytes["0"]); err != nil {
 		return nil, fmt.Errorf("failed to deserialize first poly: %v", err)
 	}
-	level := firstPoly.Level()
-
-	// Create new ciphertext with appropriate parameters
-	ct := mkckks.NewCiphertext(params, idset, level, ctBytes.Scale)
-
-	// Fill in the values
+	level := first.Level()
+	ct := &mkckks.Ciphertext{Ciphertext: &mkrlwe.Ciphertext{Value: make(map[string]*ring.Poly, len(ctBytes.PolyBytes))},
+		Scale: ctBytes.Scale}
+	ct.Value["0"] = first
 	for id, polyBytes := range ctBytes.PolyBytes {
+		if id == "0" {
+			continue
+		}
 		poly := new(ring.Poly)
 		if err := poly.UnmarshalBinary(polyBytes); err != nil {
 			return nil, fmt.Errorf("failed to deserialize poly for id %s: %v", id, err)
 		}
 		ct.Value[id] = poly
+	}
+	for id := range idset.Value {
+		if _, ok := ct.Value[id]; !ok {
+			ct.Value[id] = ring.NewPoly(params.N(), level+1)
+		}
 	}
 
 	return ct, nil

@@ -28,12 +28,14 @@ type DataOwnerTiming struct {
 }
 
 type DataOwner struct {
-	ownerID   string
-	mkParams  mkckks.Parameters
-	flooding  mkrlwe.FloodingConfig   // partial-decryption noise; legacy by default
-	pkCache   encshare.PublicKeyCache // client public keys only (never zero encryptions)
-	evaluator *mkckks.Evaluator
-	encryptor *mkckks.Encryptor
+	ownerID string
+	// LeanMemory (CSP memory option --csp-memory lean): release the serialized base model as soon as it is sent.
+	LeanMemory bool
+	mkParams   mkckks.Parameters
+	flooding   mkrlwe.FloodingConfig   // partial-decryption noise; legacy by default
+	pkCache    encshare.PublicKeyCache // client public keys only (never zero encryptions)
+	evaluator  *mkckks.Evaluator
+	encryptor  *mkckks.Encryptor
 
 	sk   *mkrlwe.SecretKey
 	pk   *mkrlwe.PublicKey
@@ -163,6 +165,7 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		conv1WeightsEnc[i] = common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), encryptor, d.mkParams, msg, d.pk)
 	}
 
+	common.Probe(d.ownerID + "/enroll_start")
 	conv1BiasMsg := mkckks.NewMessage(d.mkParams)
 	copy(conv1BiasMsg.Value, encodeConv1Bias(modelParams.ConvParams.Conv1.Bias))
 	var es common.ExactScales
@@ -170,7 +173,7 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		if !d.HighPrecEncode {
 			return fmt.Errorf("ExactBiasScales needs HighPrecEncode")
 		}
-		es = common.ComputeExactScales(d.mkParams)
+		es = common.ComputeExactScales(d.mkParams, modelParams.ResParams != nil)
 	}
 	encBias := func(k int, msg *mkckks.Message) *mkckks.Ciphertext {
 		if d.ExactBiasScales {
@@ -212,6 +215,10 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 	copy(fc2BiasMsg.Value, encodeFC2Bias(modelParams.ClassifierParams.FC2.Bias))
 	fc2BiasEnc := encBias(3, fc2BiasMsg)
 
+	common.Probe(d.ownerID + "/nn3_weights_encrypted")
+	var resW, resB [][]byte // NN3Res: the residual ciphertexts are encrypted and sent after the base enrolment
+
+	common.Probe(d.ownerID + "/res_weights_encrypted_serialized")
 	d.timing.ModelEncryptionStats.AddSample(time.Since(encryptStart))
 	tser := time.Now()
 
@@ -298,7 +305,7 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		OwnerId:            d.ownerID,
 		Conv1Weights:       conv1WeightsBytes,
 		Conv1Bias:          conv1BiasBytes,
-		Conv2Weights:       conv2WeightsBytes,
+		Conv2Weights:       conv2WeightsBytes, // NN3Res: residual ciphertexts follow in continuation messages
 		Conv2Bias:          conv2BiasBytes,
 		Fc1Weights:         fc1WeightsBytes,
 		Fc1Bias:            fc1BiasBytes,
@@ -311,7 +318,7 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 	}
 	d.enroll.SerializeMs = revexp.Ms(time.Since(tser))
 	d.enroll.ReqBytes = int64(proto.Size(req))
-	for _, g := range [][][]byte{conv1WeightsBytes, conv2WeightsBytes, fc1WeightsBytes,
+	for _, g := range [][][]byte{conv1WeightsBytes, conv2WeightsBytes, fc1WeightsBytes, resW, resB,
 		{conv1BiasBytes, conv2BiasBytes, fc1BiasBytes, fc2WeightsBytes, fc2BiasBytes}} {
 		for _, b := range g {
 			d.enroll.ModelBytes += int64(len(b))
@@ -321,6 +328,7 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 	for _, b := range allRtkBytes {
 		d.enroll.KeyBytes += int64(len(b))
 	}
+	common.Probe(d.ownerID + "/model_and_keys_serialized")
 	trpc := time.Now()
 	// gRPC frames carry a uint32 length (4 GiB). Large profiles: send the rotation keys in further
 	// messages (the CSP appends them to this owner's keys); the content is unchanged.
@@ -330,6 +338,44 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		rest, req.RotationKeys = req.RotationKeys, nil
 	}
 	_, err = d.cspClient.EnrollModel(context.Background(), req)
+	common.Probe(d.ownerID + "/base_enrolment_sent")
+	if d.LeanMemory { // the serialized base model is no longer needed
+		req.Conv1Weights, req.Conv1Bias, req.Conv2Weights, req.Conv2Bias = nil, nil, nil, nil
+		req.Fc1Weights, req.Fc1Bias, req.Fc2Weights, req.Fc2Bias = nil, nil, nil, nil
+		conv1WeightsBytes, conv2WeightsBytes, fc1WeightsBytes = nil, nil, nil
+		conv1BiasBytes, conv2BiasBytes, fc1BiasBytes, fc2WeightsBytes, fc2BiasBytes = nil, nil, nil, nil, nil
+	}
+	// NN3Res: the residual-block ciphertexts (conv_a 128, conv_b 128, bias a, bias b; ~4.6 GB at N16-R24A) are
+	// encrypted, serialized and sent in messages of ~512 MiB as they are produced (the whole model exceeds the gRPC
+	// 4 GiB frame, and the owner never holds the whole residual block). Encryption time is part of EnrollRPCMs here.
+	if modelParams.ResParams != nil && err == nil {
+		var chunk [][]byte
+		size := 0
+		flush := func() error {
+			if len(chunk) == 0 {
+				return nil
+			}
+			creq := &pb.EnrollModelRequest{OwnerId: d.ownerID, Conv2Weights: chunk, RequestStartTime: time.Now().UnixNano()}
+			d.enroll.ReqBytes += int64(proto.Size(creq))
+			_, e := d.cspClient.EnrollModel(context.Background(), creq)
+			d.enroll.ExtraRPCs++
+			chunk, size = nil, 0
+			return e
+		}
+		err = d.encryptRes(modelParams.ResParams, encryptor, func(by []byte) error {
+			d.enroll.ModelBytes += int64(len(by))
+			chunk = append(chunk, by)
+			size += len(by)
+			if size >= 512<<20 {
+				return flush()
+			}
+			return nil
+		})
+		if err == nil {
+			err = flush()
+		}
+	}
+	common.Probe(d.ownerID + "/residual_sent")
 	for len(rest) > 0 && err == nil {
 		var chunk [][]byte
 		size := 0
@@ -342,8 +388,10 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		d.enroll.ExtraRPCs++
 	}
 	d.enroll.EnrollRPCMs = revexp.Ms(time.Since(trpc))
+	req = nil
 
 	runtime.GC()
+	common.Probe(d.ownerID + "/enrolment_done")
 
 	return err
 }
@@ -673,6 +721,9 @@ type PlainModel struct {
 	FC1B   []complex128
 	FC2W   []complex128
 	FC2B   []complex128
+	ResW   [][]complex128 // NN3Res: 128 conv_a then 128 conv_b diagonal encodings (nil for NN3)
+	ResAB  []complex128
+	ResBB  []complex128
 }
 
 // PlainEncodings returns the exact messages EnrollModel encodes and encrypts, with the same
@@ -695,6 +746,11 @@ func PlainEncodings(m *common.ModelParams) *PlainModel {
 	p.FC1B = encodeFC1Bias(m.ClassifierParams.FC1.Bias)
 	p.FC2W = encodeFC2Weight(m.ClassifierParams.FC2.Weight)
 	p.FC2B = encodeFC2Bias(m.ClassifierParams.FC2.Bias)
+	if m.ResParams != nil {
+		p.ResW = append(encodeRes1x1Weights(m.ResParams.ConvA.Weight), encodeRes1x1Weights(m.ResParams.ConvB.Weight)...)
+		p.ResAB = encodeResBias(m.ResParams.ConvA.Bias)
+		p.ResBB = encodeResBias(m.ResParams.ConvB.Bias)
+	}
 	return p
 }
 
@@ -717,4 +773,80 @@ func (d *DataOwner) DiagEncryptBiasesAtScales(m *common.ModelParams, scales [4]f
 		out[k] = ct
 	}
 	return out
+}
+
+// ------------------------------------------------------------------------------------------------------ NN3Res
+// encodeRes1x1Weights: channel-diagonal encodings of a 1x1 conv 128->128 for the slot layout after conv2
+// (channel c in slots [256c, 256c+256), 64 positions x 4 copies). Diagonal k (k = 8g + b, b < 8, g < 16): slot block
+// c' holds W[c'][(c'+k) mod 128]; the CSP computes sum_k D_k * rot_{256k}(x) as
+// sum_g rot_{2048g}( sum_b rot_{-2048g}(D_{8g+b}) * rot_{256b}(x) ), so the owner pre-rotates D_k by -2048g
+// (rotateVector(v, r) = left rotation by r, as encodeConv2Weights).
+func encodeRes1x1Weights(weights [][][][]float64) [][]complex128 {
+	if len(weights) != 128 || len(weights[0]) != 128 || len(weights[0][0]) != 1 || len(weights[0][0][0]) != 1 {
+		panic(fmt.Sprintf("Res 1x1: expected weight shape (128,128,1,1), got (%d,%d,%d,%d)",
+			len(weights), len(weights[0]), len(weights[0][0]), len(weights[0][0][0])))
+	}
+	out := make([][]complex128, 128)
+	for k := 0; k < 128; k++ {
+		d := make([]complex128, 32768)
+		for c := 0; c < 128; c++ {
+			v := complex(weights[c][(c+k)%128][0][0], 0)
+			for j := 0; j < 256; j++ {
+				d[c*256+j] = v
+			}
+		}
+		out[k] = rotateVector(d, -2048*(k/8))
+	}
+	return out
+}
+
+func encodeResBias(bias []float64) []complex128 {
+	if len(bias) != 128 {
+		panic(fmt.Sprintf("Res 1x1: expected 128 biases, got %d", len(bias)))
+	}
+	return encodeConv2Bias(bias) // same layout: block c filled with bias[c]
+}
+
+// encryptRes encrypts the residual block and hands each serialized ciphertext to emit. The diagonal weights are
+// encoded at Delta and encrypted directly at the level at which they are used (conv_a: the square2 level, conv_b:
+// the level of the residual square), since a ciphertext-ciphertext product is evaluated at the lower of the two
+// levels; the scale is unchanged. Biases at the exact conv_a / conv_b output scales when ExactBiasScales.
+func (d *DataOwner) encryptRes(rp *common.ResParams, encryptor *mkckks.Encryptor, emit func([]byte) error) error {
+	es := common.ComputeExactScales(d.mkParams, true) // levels (and exact bias scales when ExactBiasScales)
+	for k, cv := range []common.Conv2Params{rp.ConvA, rp.ConvB} {
+		for _, v := range encodeRes1x1Weights(cv.Weight) {
+			msg := mkckks.NewMessage(d.mkParams)
+			copy(msg.Value, v)
+			pt := common.EncodeMsgHP(d.HighPrecEncode || common.HP("owner"), encryptor, d.mkParams, msg, d.mkParams.Scale())
+			idset := mkrlwe.NewIDSet()
+			idset.Add(d.pk.ID)
+			ct := mkckks.NewCiphertext(d.mkParams, idset, es.ResInLevel[k], pt.Scale) // encrypted at the level of use
+			encryptor.EncryptPtxt(pt, d.pk, ct)
+			by, e := ser.SerializeCiphertext(ct)
+			if e != nil {
+				return e
+			}
+			if e := emit(by); e != nil {
+				return e
+			}
+		}
+	}
+	for k, cv := range []common.Conv2Params{rp.ConvA, rp.ConvB} {
+		msg := mkckks.NewMessage(d.mkParams)
+		copy(msg.Value, encodeResBias(cv.Bias))
+		var ct *mkckks.Ciphertext
+		if d.ExactBiasScales {
+			ct = common.EncryptPtxtAt(encryptor, d.mkParams, common.EncodeMsgExact(d.mkParams, msg, es.ResT[k], es.ResMeta[k]), d.pk)
+		} else {
+			ct = common.EncryptMsgHP(d.HighPrecEncode || common.HP("owner"), encryptor, d.mkParams, msg, d.pk)
+		}
+		by, e := ser.SerializeCiphertext(ct)
+		if e != nil {
+			return e
+		}
+		if e := emit(by); e != nil {
+			return e
+		}
+	}
+	return nil
 }

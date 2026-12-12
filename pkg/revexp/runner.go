@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,6 +83,17 @@ type NumericsOptions interface {
 // MemoryOptions is implemented by applications that support --release-eval-keys.
 type MemoryOptions interface{ SupportsReleaseEvalKeys() bool }
 
+// FlagOptions is implemented by applications with options of their own. RegisterFlags is called before the command
+// line is parsed; AppOptions after parsing and after SetProfile: it validates the options and returns them for the
+// manifest (app_options; a run directory never mixes different app options).
+type FlagOptions interface {
+	RegisterFlags(fs *flag.FlagSet)
+	AppOptions() (map[string]string, error)
+}
+
+// ParallelismOptions lets an application describe how its CSP schedules the owners' models (hardware record).
+type ParallelismOptions interface{ ParallelismDescription() string }
+
 // ParamsProfiles lets an application expose several CKKS parameter profiles.
 type ParamsProfiles interface {
 	SetProfile(name string) error
@@ -95,31 +107,32 @@ type checkpointRec struct {
 }
 
 type Manifest struct {
-	Dataset         string          `json:"dataset"`
-	App             string          `json:"app_module"`
-	RepoRoot        string          `json:"repo_root"`
-	NOwnersCkpt     int             `json:"n_owners_in_checkpoint_set"`
-	Owners          []int           `json:"owners"`
-	Checkpoints     []checkpointRec `json:"checkpoints"`
-	IndexSource     string          `json:"index_source"` // list | explicit
-	IndexList       string          `json:"index_list"`
-	IndexListSHA    string          `json:"index_list_sha256"`
-	K               int             `json:"k"`
-	KHistory        []int           `json:"k_history"`
-	IndexPrefix     []int           `json:"index_order_prefix"`
-	IndexOffset     int             `json:"index_offset"` // the run takes list entries [offset, offset+k)
-	Queries         string          `json:"queries_file"`
-	PreprocessingID string          `json:"preprocessing_id"`
-	CKKS            ParamsInfo      `json:"ckks"`
-	Flooding        floodingRec     `json:"flooding"`
-	KeyMode         string          `json:"key_mode"`
-	Numerics        numericsRec     `json:"numerics"`
-	Memory          memoryRec       `json:"memory"`
-	Aggregation     string          `json:"aggregation"`
-	CodeVersion     codeVersion     `json:"code_version"`
-	RunnerCmd       string          `json:"runner_cmd"`
-	Tag             string          `json:"tag"`
-	Created         string          `json:"created"`
+	Dataset         string            `json:"dataset"`
+	App             string            `json:"app_module"`
+	RepoRoot        string            `json:"repo_root"`
+	NOwnersCkpt     int               `json:"n_owners_in_checkpoint_set"`
+	Owners          []int             `json:"owners"`
+	Checkpoints     []checkpointRec   `json:"checkpoints"`
+	IndexSource     string            `json:"index_source"` // list | explicit
+	IndexList       string            `json:"index_list"`
+	IndexListSHA    string            `json:"index_list_sha256"`
+	K               int               `json:"k"`
+	KHistory        []int             `json:"k_history"`
+	IndexPrefix     []int             `json:"index_order_prefix"`
+	IndexOffset     int               `json:"index_offset"` // the run takes list entries [offset, offset+k)
+	Queries         string            `json:"queries_file"`
+	PreprocessingID string            `json:"preprocessing_id"`
+	CKKS            ParamsInfo        `json:"ckks"`
+	Flooding        floodingRec       `json:"flooding"`
+	KeyMode         string            `json:"key_mode"`
+	Numerics        numericsRec       `json:"numerics"`
+	Memory          memoryRec         `json:"memory"`
+	Aggregation     string            `json:"aggregation"`
+	AppOptions      map[string]string `json:"app_options,omitempty"`
+	CodeVersion     codeVersion       `json:"code_version"`
+	RunnerCmd       string            `json:"runner_cmd"`
+	Tag             string            `json:"tag"`
+	Created         string            `json:"created"`
 }
 
 type memoryRec struct {
@@ -157,10 +170,17 @@ type floodingRec struct {
 }
 
 type codeVersion struct {
-	GitCommit    string `json:"git_commit"`
+	GitCommit    string `json:"git_commit"` // HEAD of --repo-root at run time
 	GitDirty     bool   `json:"git_dirty"`
-	SourceSHA256 string `json:"source_sha256"` // Go sources of the app module, pkg/ and snu-mghe/{mkckks,mkrlwe} (tests excluded)
+	SourceSHA256 string `json:"source_sha256"` // Go sources of the app module, pkg/ and snu-mghe/{mkckks,mkrlwe} under --repo-root (tests excluded)
 	GoVersion    string `json:"go_version"`
+	// The executable itself: SHA-256 of the running binary and the VCS stamp the Go toolchain embedded at build time
+	// (empty when it was built outside a Git checkout). Provenance compares the stamp with git_commit/git_dirty.
+	BinarySHA256     string `json:"binary_sha256,omitempty"`
+	BuildVCSRevision string `json:"build_vcs_revision,omitempty"`
+	BuildVCSModified string `json:"build_vcs_modified,omitempty"`
+	BuildVCSTime     string `json:"build_vcs_time,omitempty"`
+	Provenance       string `json:"provenance,omitempty"`
 }
 
 type hardware struct {
@@ -229,6 +249,9 @@ func Main(app App, args []string) error {
 	tag := fs.String("tag", "", "free-text label stored in the manifest")
 	repoRootFlag := fs.String("repo-root", "", "repository root (default: nearest parent with .git)")
 	stopAfter := fs.Duration("stop-after", 0, "stop starting new samples after this wall time (e.g. 20h); rerun the same command to resume")
+	if fo, ok := app.(FlagOptions); ok {
+		fo.RegisterFlags(fs)
+	}
 	fs.Parse(args)
 
 	if *out == "" || *queries == "" || *ckptDir == "" || *n <= 0 {
@@ -379,13 +402,25 @@ func Main(app App, args []string) error {
 	cv := codeVersion{GoVersion: runtime.Version()}
 	cv.GitCommit, cv.GitDirty = gitInfo(repoRoot)
 	cv.SourceSHA256 = sourceHash(repoRoot, app.ModuleDir())
+	binaryProvenance(&cv)
+	if !strings.HasPrefix(cv.Provenance, "consistent") {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", cv.Provenance)
+	}
+	var appOpts map[string]string
+	if fo, ok := app.(FlagOptions); ok {
+		o, err := fo.AppOptions()
+		if err != nil {
+			return err
+		}
+		appOpts = o
+	}
 	man := Manifest{Dataset: app.Dataset(), App: app.ModuleDir(), RepoRoot: repoRoot, NOwnersCkpt: *n, Owners: ownerIdx,
 		Checkpoints: ckrecs, IndexSource: source, IndexList: relTo(repoRoot, listPath), IndexListSHA: listSHA, K: *k,
 		KHistory: []int{*k}, IndexPrefix: order, IndexOffset: *offset, Queries: relTo(repoRoot, *queries), PreprocessingID: side.PreprocessingID,
 		CKKS: app.Params(), Flooding: floodRec(*flood, fcfg), KeyMode: *keyMode, Numerics: num,
 		Memory:      memoryRec{ReleaseEvalKeys: *releaseKeys, GOMEMLIMIT: os.Getenv("GOMEMLIMIT"), GOGC: os.Getenv("GOGC")},
 		Aggregation: "sum of the owners' encrypted logits (CSP), argmax after the client's final decryption",
-		CodeVersion: cv, RunnerCmd: strings.Join(os.Args, " "), Tag: *tag, Created: time.Now().Format(time.RFC3339)}
+		AppOptions:  appOpts, CodeVersion: cv, RunnerCmd: strings.Join(os.Args, " "), Tag: *tag, Created: time.Now().Format(time.RFC3339)}
 
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
@@ -455,7 +490,7 @@ func Main(app App, args []string) error {
 	defer app.Close()
 	st.WallMs = ms(time.Since(t0))
 	seg := map[string]interface{}{"segment": segment, "started": t0.Format(time.RFC3339), "setup": st,
-		"hardware": hw(), "code_version": cv, "layer_profile": *layerProfile, "owner_timeout": ownerTimeout.String(),
+		"hardware": hw(app), "code_version": cv, "layer_profile": *layerProfile, "owner_timeout": ownerTimeout.String(),
 		"todo": len(todo), "runner_cmd": man.RunnerCmd}
 	if err := appendJSONL(filepath.Join(*out, "segments.jsonl"), seg); err != nil {
 		return err
@@ -591,6 +626,7 @@ func compatible(old, cur Manifest, allowCode bool) error {
 	chk("index_offset", old.IndexOffset, cur.IndexOffset)
 	// timing runs: never mix memory settings (release of evaluation keys, Go GC environment) in one directory
 	chk("memory", old.Memory, cur.Memory)
+	chk("app_options", old.AppOptions, cur.AppOptions)
 	if !allowCode {
 		chk("source_sha256", old.CodeVersion.SourceSHA256, cur.CodeVersion.SourceSHA256)
 	}
@@ -823,6 +859,47 @@ func gitInfo(root string) (string, bool) {
 	return strings.TrimSpace(string(c)), len(strings.TrimSpace(string(s))) > 0
 }
 
+// binaryProvenance records the running executable's SHA-256 and the VCS stamp of its build (debug.ReadBuildInfo) and
+// states whether they are consistent with --repo-root (git_commit, git_dirty). source_sha256 always describes the
+// sources under --repo-root; only a "consistent" verdict says the binary was built from that clean commit.
+func binaryProvenance(cv *codeVersion) {
+	if exe, err := os.Executable(); err == nil {
+		if f, err := os.Open(exe); err == nil {
+			h := sha256.New()
+			if _, err := io.Copy(h, f); err == nil {
+				cv.BinarySHA256 = hex.EncodeToString(h.Sum(nil))
+			}
+			f.Close()
+		}
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, st := range bi.Settings {
+			switch st.Key {
+			case "vcs.revision":
+				cv.BuildVCSRevision = st.Value
+			case "vcs.modified":
+				cv.BuildVCSModified = st.Value
+			case "vcs.time":
+				cv.BuildVCSTime = st.Value
+			}
+		}
+	}
+	switch {
+	case cv.BuildVCSRevision == "":
+		cv.Provenance = "unverified: the binary carries no VCS stamp (built outside a Git checkout or with -buildvcs=false); " +
+			"source_sha256/git_commit describe --repo-root, not necessarily this binary"
+	case cv.BuildVCSRevision != cv.GitCommit:
+		cv.Provenance = fmt.Sprintf("mismatch: binary built from %s, --repo-root HEAD is %s", cv.BuildVCSRevision, cv.GitCommit)
+	case cv.BuildVCSModified == "true":
+		cv.Provenance = "unverified: binary built from " + cv.BuildVCSRevision + " with a modified working tree (Go's " +
+			"vcs.modified also counts untracked files)"
+	case cv.GitDirty:
+		cv.Provenance = "mismatch: binary built from the clean commit, but --repo-root has uncommitted tracked changes"
+	default:
+		cv.Provenance = "consistent: binary built from the clean commit " + cv.GitCommit
+	}
+}
+
 // sourceHash hashes the non-test Go sources that determine the protocol.
 func sourceHash(root, module string) string {
 	var files []string
@@ -845,10 +922,13 @@ func sourceHash(root, module string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func hw() hardware {
+func hw(app App) hardware {
 	h := hardware{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, NumCPU: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0),
 		Parallel: "one query at a time; CSP evaluates owners' models sequentially; owner share requests are sent in parallel " +
 			"(one goroutine per owner, all processes on this host, gRPC over loopback)"}
+	if po, ok := app.(ParallelismOptions); ok {
+		h.Parallel = po.ParallelismDescription()
+	}
 	h.Hostname, _ = os.Hostname()
 	switch runtime.GOOS {
 	case "darwin":

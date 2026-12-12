@@ -7,8 +7,8 @@ Rules on the same per-owner raw logits z_i (test_logits.npy of a validation-sele
   (2) probability sum  argmax_c sum_i softmax(z_i)_c
   (3) Fed-ET weighted consensus rule: v_i = population variance over the 10 classes of softmax(z_i)
       (per sample), argmax_c sum_i v_i p_i,c; if every v_i = 0 for a sample, (2)'s scores are used.
-Ties -> lowest class index (np.argmax) for all rules. Same definition as the earlier comparison
-(claude_reports/eval_full_test.py) so new and legacy numbers are comparable.
+Ties -> lowest class index (np.argmax) for all rules. Same definition as the comparison of the original
+submission, so new and earlier numbers are comparable.
 
 Writes <out-root>/results/aggrules_per_seed.csv and aggrules_summary.csv (mean +- sample SD over seeds).
 """

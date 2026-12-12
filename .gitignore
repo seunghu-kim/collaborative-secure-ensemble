@@ -107,7 +107,7 @@ Icon?
 .vs/
 *.sublime-workspace
 *.sublime-project
-# Claude-related files (local only)
+# local-only notes and editor/assistant settings
 claude_reports/
 .claude/
 CLAUDE.md

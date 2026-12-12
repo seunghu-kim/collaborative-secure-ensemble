@@ -171,8 +171,36 @@ func reference(pm *dataowner.PlainModel, X [6]vec) map[string]vec {
 	res = add(res, rot(res, -128))
 	st["conv2"] = res
 	st["square2"] = mul(res, res)
-	// fc1
 	in = st["square2"]
+	if pm.ResW != nil { // NN3Res residual block, as server.resOperation (baby/giant steps, skip x 1)
+		h := in
+		conv := func(x vec, w [][]complex128, b []complex128) vec {
+			var bb [8]vec
+			for j := 0; j < 8; j++ {
+				bb[j] = rot(x, 256*j)
+			}
+			var halves [2]vec
+			for half := 0; half < 2; half++ {
+				acc := newVec()
+				for g8 := 0; g8 < 8; g8++ {
+					g := 8*half + g8
+					inner := newVec()
+					for j := 0; j < 8; j++ {
+						addMulInPlace(inner, bb[j], fromC(w[8*g+j]))
+					}
+					acc = add(acc, rot(inner, 2048*g8))
+				}
+				halves[half] = acc
+			}
+			return add(add(halves[0], rot(halves[1], 16384)), fromC(b))
+		}
+		st["res_a"] = conv(h, pm.ResW[:128], pm.ResAB)
+		st["res_sq"] = mul(st["res_a"], st["res_a"])
+		st["res_b"] = conv(st["res_sq"], pm.ResW[128:], pm.ResBB)
+		st["res"] = add(st["res_b"], h)
+		in = st["res"]
+	}
+	// fc1
 	var fIn [4]vec
 	for j := 0; j < 4; j++ {
 		fIn[j] = rot(in, 256*j)
@@ -343,6 +371,29 @@ func plainForward(m *common.ModelParams, x []float64) []float64 {
 				c2[o*64+y*8+z] = s * s
 			}
 		}
+	}
+	if rp := m.ResParams; rp != nil { // NN3Res: c2 + conv_b(x^2(conv_a(c2))), 1x1 convolutions
+		u := make([]float64, 128*64)
+		for o := 0; o < 128; o++ {
+			for p := 0; p < 64; p++ {
+				s := rp.ConvA.Bias[o]
+				for c := 0; c < 128; c++ {
+					s += rp.ConvA.Weight[o][c][0][0] * c2[c*64+p]
+				}
+				u[o*64+p] = s * s
+			}
+		}
+		r := make([]float64, 128*64)
+		for o := 0; o < 128; o++ {
+			for p := 0; p < 64; p++ {
+				s := rp.ConvB.Bias[o]
+				for c := 0; c < 128; c++ {
+					s += rp.ConvB.Weight[o][c][0][0] * u[c*64+p]
+				}
+				r[o*64+p] = c2[o*64+p] + s
+			}
+		}
+		c2 = r
 	}
 	F1, FB1 := m.ClassifierParams.FC1.Weight, m.ClassifierParams.FC1.Bias
 	h := make([]float64, 64)
@@ -648,6 +699,8 @@ func main() {
 	encodeF := flag.String("encode", "float64", "plaintext encoder for input, weights, biases and masks: float64 | big256")
 	floodF := flag.String("flooding", "legacy", "owner flooding (pkg/revexp.ParseFlooding), e.g. exact-sigma2:<sigma^2>")
 	flag.Parse()
+	common.InitMemProbe()
+	common.Probe("process_start")
 	if *queries == "" || *ckpt == "" || *out == "" {
 		flag.Usage()
 		os.Exit(2)
@@ -691,6 +744,17 @@ func main() {
 		must(json.Unmarshal(b, &m))
 		models = append(models, &m)
 		ckptSHA = append(ckptSHA, fileSHA(p))
+	}
+	res := models[0].ResParams != nil // NN3Res checkpoints
+	if res {
+		if err := nn3.CheckModelProfile(nn3.ModelNN3Res, *profile); err != nil {
+			must(err)
+		}
+		for _, m := range models {
+			if m.ResParams == nil {
+				must(fmt.Errorf("mixed NN3 / NN3Res checkpoints"))
+			}
+		}
 	}
 	fmt.Printf("NN3 n=%d, input index %d (label %d), LogN %d, slots %d, Delta 2^%.0f, max level %d\n",
 		*n, q.index, q.label, params.LogN(), params.Slots(), math.Log2(params.Scale()), params.MaxLevel())
@@ -739,6 +803,9 @@ func main() {
 	server.StorageDir = filepath.Join(*out, fmt.Sprintf("csp_disk_%d", os.Getpid())) // encrypted model + public keys only
 	defer os.RemoveAll(server.StorageDir)
 	csp := server.NewCSPServer(params)
+	if res {
+		csp.Model = nn3.ModelNN3Res
+	}
 	csp.OwnerTimeout = 10 * time.Minute
 	recs := map[string]*stageRec{}
 	cts := map[string]*mkckks.Ciphertext{}
@@ -814,7 +881,7 @@ func main() {
 	csp.SkipGlobalKeyCopies = exactMode // memory only: inference loads each owner's keys from disk
 	cl, err := client.NewClient("client", params, addr)
 	must(err)
-	cl.HighPrecEncode, cl.ExactOutScale = hp, exactMode
+	cl.HighPrecEncode, cl.ExactOutScale, cl.Res = hp, exactMode, res
 	must(cl.GenerateKeys())
 	ids["client"] = pkHash(cl)
 	all.AddSecretKey(secretKey(cl))
@@ -875,7 +942,7 @@ func main() {
 		evalRef := sumRef
 		exactOverMeta := 0.0
 		if mode == "E" {
-			es := common.ComputeExactScales(params)
+			es := common.ComputeExactScales(params, res)
 			f := new(big.Float).SetPrec(prec).Quo(es.T[3], new(big.Float).SetPrec(prec).SetFloat64(cts["eval"].Scale))
 			evalRef = newVec()
 			for i := range sumRef {
@@ -908,7 +975,7 @@ func main() {
 			"mode": mode, "mode_note": modeNote[mode],
 			"what": "NN3 pre-flooding error at the CSP output (eval = owner sum before decryption): e = phase - " +
 				"Encode256(ideal circuit output over all 32768 slots) at the eval ciphertext's own level/scale. Observations, not bounds.",
-			"dataset": "cifar10", "model": "NN3", "n": *n, "ckpt_dir": *ckpt, "ckpt_sha256": ckptSHA,
+			"dataset": "cifar10", "model": map[bool]string{false: "NN3", true: "NN3Res"}[res], "n": *n, "ckpt_dir": *ckpt, "ckpt_sha256": ckptSHA,
 			"queries": *queries, "queries_sha256": fileSHA(*queries), "row": *row, "index": q.index, "label": q.label,
 			"params":                     revexp.DescribeParams(*profile, params, nn3.RunnerRotations()),
 			"csp_skip_global_key_copies": exactMode, "encoding": *encodeF, "flooding_spec": *floodF, "exact_output_scale_over_meta_minus_1": exactOverMeta,

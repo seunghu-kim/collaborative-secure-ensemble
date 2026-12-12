@@ -15,6 +15,11 @@ type EncryptedModel struct {
 	FC1Bias      *mkckks.Ciphertext
 	FC2Weights   *mkckks.Ciphertext
 	FC2Bias      *mkckks.Ciphertext
+	// NN3Res: one residual block of two 1x1 convolutions after square2 (nil for NN3).
+	ResAW []*mkckks.Ciphertext // 128 channel-diagonal weight ciphertexts (conv_a)
+	ResAB *mkckks.Ciphertext
+	ResBW []*mkckks.Ciphertext // 128 (conv_b)
+	ResBB *mkckks.Ciphertext
 }
 
 type CryptoKeys struct {
@@ -58,6 +63,13 @@ type FC2Params struct {
 type ModelParams struct {
 	ConvParams       ConvParams       `json:"conv_params"`
 	ClassifierParams ClassifierParams `json:"classifier_params"`
+	ResParams        *ResParams       `json:"res_params,omitempty"` // NN3Res only
+}
+
+// ResParams: h + conv_b(x^2(conv_a(h))), conv_a/conv_b 1x1 128->128 (weight [128][128][1][1]).
+type ResParams struct {
+	ConvA Conv2Params `json:"conv_a"`
+	ConvB Conv2Params `json:"conv_b"`
 }
 
 type StoredModel struct {
@@ -69,6 +81,8 @@ type StoredModel struct {
 	FC1Bias      []byte
 	FC2Weights   []byte
 	FC2Bias      []byte
+	ResW         [][]byte // NN3Res: conv_a 128 then conv_b 128
+	ResB         [][]byte // NN3Res: conv_a bias, conv_b bias
 }
 
 type StoredKeys struct {

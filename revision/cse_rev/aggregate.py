@@ -1,6 +1,6 @@
 """Collect every finished run into per-seed raw tables and mean +- sample SD summaries.
 
-  python -m cse_rev.aggregate [--out-root DIR] [--legacy-csv claude_reports/main_accuracy.csv]
+  python -m cse_rev.aggregate [--out-root DIR] [--legacy-csv CSV]
 
 Writes <out-root>/results/:
   main_raw.csv          one row per (dataset, n, partition, seed, method tag); Ours rows carry
@@ -140,7 +140,8 @@ def summarize(df, keys, cols):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     C.add_path_args(ap)
-    ap.add_argument("--legacy-csv", default=os.path.join(C.REPO, "claude_reports", "main_accuracy.csv"))
+    ap.add_argument("--legacy-csv", default=None,
+                    help="optional CSV of earlier single-run results; copied to legacy_main.csv, never mixed into the summaries")
     ap.add_argument("--include-verification", action="store_true",
                     help="keep functional-verification runs in the summaries (excluded by default)")
     ap.add_argument("--require-seeds", nargs="+", type=int, default=[0, 1, 2])

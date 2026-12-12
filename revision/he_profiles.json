@@ -1,0 +1,18 @@
+{
+  "description": "CKKS profiles and owner flooding of the revision's HE experiments. Parameters: ProfileParameters in cnn/<ds>/go_inference/experiment (CIFAR-10/SVHN), the MNIST/FMNIST runners and cmd/profileinfo. Flooding: each owner adds a fresh exact discrete Gaussian of variance sigma2 to its decryption share (revrun --flooding exact-sigma2:<sigma2>). Rule (revision/scripts/flooding_from_bobs.py): b = max(floor, ceil(log2 max B_obs) + 1), sigma2 = q * 2^(2*kappa + 2*b), with B_obs the pre-flooding coefficient l2 error of the final owner sum at the exact public output scale (nn3diag mode E / floodpilot exactref_e_l2_log2) on validation inputs with fresh keys. B_obs is an empirical design value.",
+  "q": 200,
+  "kappa": 40,
+  "common_runner_options": "--encode big256 --scale exact --release-eval-keys --key-mode setup",
+  "profiles": {
+    "N15-D100": {"datasets": ["mnist"], "models": ["NN1"], "b_exp": 25, "floor": 25,
+                 "sigma2": "272225893536750770770699685945414569164800"},
+    "N15-D81-P45": {"datasets": ["fmnist"], "models": ["NN2"], "b_exp": 27, "floor": 27,
+                    "sigma2": "4355614296588012332331194975126633106636800"},
+    "N16-D80": {"datasets": ["svhn", "cifar10"], "models": ["NN3"], "b_exp": 22, "floor": 22,
+                "sigma2": "4253529586511730793292182592897102643200"},
+    "N16-R24A": {"datasets": ["cifar10"], "models": ["NN3Res"], "b_exp": 22, "floor": 0,
+                 "sigma2": "4253529586511730793292182592897102643200",
+                 "runner_options": "--model nn3res --profile N16-R24A",
+                 "b_obs": "six nn3diag mode-E diagnostics (validation rows 0,1 with two independent key generations each, rows 2,3 with one), max log2 B_obs = 20.309 -> b = 22"}
+  }
+}

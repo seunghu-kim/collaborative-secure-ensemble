@@ -335,7 +335,9 @@ func SetupParameters() mkckks.Parameters { return setupParameters() }
 //	         scale/q >= Delta/2, so every multiplication consumes two primes). Q = one 61-bit base prime + 22
 //	         40-bit primes (10 rescales of NN3 + one spare pair at the output, as runner keeps q1), P = 12 61-bit
 //	         primes (alpha = 6, beta = 4 in mkrlwe with gamma = 2). log2(QP) ~ 1673 (HE-standard ternary bound for
-//	         N = 2^16 at 128-bit classical: 1770; not re-estimated for the P(0) = 1/2 secret).
+//	         N = 2^16 at 128-bit classical: 1770; lattice-estimator for the P(0) = 1/2 ternary secret:
+//	         revision/scripts/security_estimate.sage.py).
+//	N16-R24A: NN3Res profile (see below; same estimator script).
 func ProfileParameters(name string) (mkckks.Parameters, error) {
 	switch name {
 	case "runner":
@@ -355,6 +357,46 @@ func ProfileParameters(name string) (mkckks.Parameters, error) {
 			mk.AddCRS(rot)
 		}
 		return mk, nil
+	case "N16-R24A":
+		// N16-R24A (NN3Res): N16-D80 with 28 instead of 22 40-bit primes (13 rescale pairs of NN3Res + one spare pair at
+		// the output) and P = 8 instead of 12 61-bit primes (gamma 2 -> alpha 4, beta 8), so that log2(QP) ~ 1669 stays
+		// below the HE-standard 128-bit bound for N = 2^16 (1770). Same base prime, LogSlots, Delta and rotations.
+		n2 := 1 << 17
+		p61 := ring.GenerateNTTPrimesP(61, n2, 13)
+		lit := ckks.ParametersLiteral{LogN: 16, LogSlots: 15,
+			Q: append([]uint64{p61[12]}, ring.GenerateNTTPrimesQ(40, n2, 28)...), P: p61[:8],
+			Scale: math.Exp2(80), Sigma: rlwe.DefaultSigma}
+		p, err := ckks.NewParametersFromLiteral(lit)
+		if err != nil {
+			return mkckks.Parameters{}, err
+		}
+		mk := mkckks.NewParameters(p)
+		for _, rot := range RunnerRotations() {
+			mk.AddCRS(rot)
+		}
+		return mk, nil
 	}
-	return mkckks.Parameters{}, fmt.Errorf("unknown CIFAR-10 profile %q (runner, N16-D80)", name)
+	return mkckks.Parameters{}, fmt.Errorf("unknown CIFAR-10 profile %q (runner, N16-D80, N16-R24A)", name)
+}
+
+// Models of the CIFAR-10 runner.
+const (
+	ModelNN3    = "nn3"
+	ModelNN3Res = "nn3res"
+)
+
+// CheckModelProfile rejects model/profile combinations whose circuit does not fit the profile's levels:
+// NN3 uses 10 rescale pairs (runner, N16-D80), NN3Res 13 (N16-R24A only).
+func CheckModelProfile(model, profile string) error {
+	ok := map[string][]string{ModelNN3: {"runner", "N16-D80"}, ModelNN3Res: {"N16-R24A"}}
+	allowed, known := ok[model]
+	if !known {
+		return fmt.Errorf("unknown model %q (nn3 | nn3res)", model)
+	}
+	for _, p := range allowed {
+		if p == profile {
+			return nil
+		}
+	}
+	return fmt.Errorf("model %s needs profile %v, not %q", model, allowed, profile)
 }

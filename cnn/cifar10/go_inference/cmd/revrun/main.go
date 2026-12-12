@@ -1,15 +1,19 @@
-// Command revrun runs the real encrypted-share CIFAR-10 (NN3) protocol on fixed
+// Command revrun runs the real encrypted-share CIFAR-10 protocol (NN3, or NN3Res with --model nn3res) on fixed
 // official test indices with resumable, per-sample logging (see pkg/revexp).
 //
 //	go run ./cmd/revrun --queries Q.csv --ckpt-dir DIR --n 10 --k 200 --out OUT [--owners 0,..,6]
+//	    [--model nn3|nn3res] [--workers W] [--verify-sequential] [--csp-memory published|lean] [--drop-page-cache]
 package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"strconv"
 	"time"
 
 	"cnn/cifar10/go_inference/client"
@@ -30,6 +34,50 @@ type app struct {
 	cl       *client.Client
 	cleanups []func()
 	store    string
+
+	// options of this application (revexp.FlagOptions)
+	model         string // nn3 | nn3res
+	workers       int
+	verifySeq     bool
+	cspMemory     string // published | lean
+	dropPageCache bool
+}
+
+// RegisterFlags implements revexp.FlagOptions.
+func (a *app) RegisterFlags(fs *flag.FlagSet) {
+	fs.StringVar(&a.model, "model", nn3.ModelNN3, "model: nn3 (published) | nn3res (NN3 + one residual block; needs --profile N16-R24A)")
+	fs.IntVar(&a.workers, "workers", 1, "owners evaluated concurrently by the CSP within one query (1 = sequential, published path; >1 needs --encode big256 --scale exact)")
+	fs.BoolVar(&a.verifySeq, "verify-sequential", false, "diagnostic (--workers > 1): also evaluate the owners sequentially and compare the encrypted owner sums coefficient by coefficient (parallel.verify_sequential in samples.jsonl)")
+	fs.StringVar(&a.cspMemory, "csp-memory", "published", "CSP store and memory handling: published (gob store, published path) | lean (record store without gob message buffers, rotation-key continuations appended, model read back one ciphertext at a time, freed memory returned to the OS after each owner)")
+	fs.BoolVar(&a.dropPageCache, "drop-page-cache", false, "Linux: fsync and drop the page cache of every CSP store file (POSIX_FADV_DONTNEED); no effect elsewhere")
+}
+
+// AppOptions implements revexp.FlagOptions (validated after parsing and SetProfile).
+func (a *app) AppOptions() (map[string]string, error) {
+	if err := nn3.CheckModelProfile(a.model, a.profile); err != nil {
+		return nil, err
+	}
+	if a.workers < 1 {
+		return nil, fmt.Errorf("--workers must be >= 1")
+	}
+	if a.verifySeq && a.workers < 2 {
+		return nil, fmt.Errorf("--verify-sequential needs --workers > 1")
+	}
+	if a.cspMemory != "published" && a.cspMemory != "lean" {
+		return nil, fmt.Errorf("--csp-memory published|lean")
+	}
+	return map[string]string{"model": a.model, "workers": strconv.Itoa(a.workers), "verify_sequential": strconv.FormatBool(a.verifySeq),
+		"csp_memory": a.cspMemory, "drop_page_cache": strconv.FormatBool(a.dropPageCache)}, nil
+}
+
+// ParallelismDescription implements revexp.ParallelismOptions.
+func (a *app) ParallelismDescription() string {
+	csp := "CSP evaluates owners' models sequentially"
+	if a.workers > 1 {
+		csp = fmt.Sprintf("CSP evaluates up to %d owners' models concurrently (one worker each)", a.workers)
+	}
+	return "one query at a time; " + csp + "; owner share requests are sent in parallel (one goroutine per owner, all " +
+		"processes on this host, gRPC over loopback)"
 }
 
 func (a *app) Dataset() string   { return "cifar10" }
@@ -58,7 +106,10 @@ func (a *app) NumericsDescription(encoding, scaleMode string) (string, error) {
 			"owner weights and biases and CSP masks"
 	}
 	if scaleMode == "exact" {
-		es := common.ComputeExactScales(a.params)
+		if err := nn3.CheckModelProfile(a.model, a.profile); err != nil {
+			return "", err
+		}
+		es := common.ComputeExactScales(a.params, a.model == nn3.ModelNN3Res)
 		d += fmt.Sprintf("; exact scales from the public profile and NN3 circuit (common.ComputeExactScales): first-term "+
 			"accumulators in conv2/fc1; owners encode the conv1/conv2/fc1/fc2 biases at T_k (metadata %.17g, %.17g, %.17g, "+
 			"%.17g); client checks the received level %d / metadata and decodes in 256-bit at T_out",
@@ -83,6 +134,9 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 	hp, exact := cfg.Encoding == "big256", cfg.ScaleMode == "exact"
 	a.csp.HighPrecEncode, a.csp.AccFirst = hp, exact
 	a.csp.SkipGlobalKeyCopies = cfg.ReleaseEvalKeys // memory option: no unused global copies of the owners' keys
+	a.csp.Model, a.csp.Workers, a.csp.VerifySequential = a.model, a.workers, a.verifySeq
+	a.csp.LeanStore, a.csp.DropPageCache = a.cspMemory == "lean", a.dropPageCache
+	common.Probe("csp_started")
 	addr, err := common.GetAvailableAddress()
 	if err != nil {
 		return st, err
@@ -99,7 +153,8 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 		if err := o.GenerateKeys(); err != nil {
 			return st, err
 		}
-		o.HighPrecEncode, o.ExactBiasScales = hp, exact
+		common.Probe(sp.ID + "/keygen")
+		o.HighPrecEncode, o.ExactBiasScales, o.LeanMemory = hp, exact, a.cspMemory == "lean"
 		if err := o.SetFloodingConfig(cfg.Flooding); err != nil {
 			return st, err
 		}
@@ -123,6 +178,9 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 		if err := json.Unmarshal(b, &m); err != nil {
 			return st, fmt.Errorf("%s: %v", sp.CkptPath, err)
 		}
+		if (m.ResParams != nil) != (a.model == nn3.ModelNN3Res) {
+			return st, fmt.Errorf("%s: checkpoint has a residual block = %v, but --model is %s", sp.CkptPath, m.ResParams != nil, a.model)
+		}
 		if err := o.EnrollModel(&m); err != nil {
 			return st, err
 		}
@@ -131,13 +189,18 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 		// as experiment/runner.go: the owner keeps only its secret key (for its
 		// decryption share); its public/evaluation keys now live at the CSP.
 		o.ClearKeys()
-		runtime.GC()
+		if a.cspMemory == "lean" {
+			debug.FreeOSMemory()
+		} else {
+			runtime.GC()
+		}
+		common.Probe(sp.ID + "/keys_cleared")
 	}
 	cl, err := client.NewClient("client", a.params, addr)
 	if err != nil {
 		return st, err
 	}
-	cl.HighPrecEncode, cl.ExactOutScale, cl.ReleaseEvalKeys = hp, exact, cfg.ReleaseEvalKeys
+	cl.HighPrecEncode, cl.ExactOutScale, cl.ReleaseEvalKeys, cl.Res = hp, exact, cfg.ReleaseEvalKeys, a.model == nn3.ModelNN3Res
 	if err := cl.GenerateKeys(); err != nil {
 		return st, err
 	}
@@ -152,6 +215,7 @@ func (a *app) Setup(specs []revexp.OwnerSpec, cfg revexp.AppConfig) (revexp.Setu
 		cs.KeyGenMs = st.Client.KeyGenMs
 		st.Client = cs
 	}
+	common.Probe("setup_done")
 	return st, nil
 }
 
@@ -162,7 +226,9 @@ func (a *app) Query(x []float64) ([]float64, revexp.ClientTrace, revexp.CSPTrace
 		return nil, revexp.ClientTrace{}, revexp.CSPTrace{}, err
 	}
 	encMs := revexp.Ms(time.Since(te))
+	common.Probe("query_start")
 	scores, err := a.cl.RequestInference(enc)
+	common.Probe("query_done")
 	if err != nil {
 		return nil, revexp.ClientTrace{}, revexp.CSPTrace{}, err
 	}
@@ -189,6 +255,7 @@ func (a *app) Close() {
 }
 
 func main() {
+	common.InitMemProbe() // diagnostics only: CSE_MEMPROBE / CSE_HEAPPROF
 	a := &app{}
 	if err := a.SetProfile("runner"); err != nil {
 		panic(err)

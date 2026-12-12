@@ -60,7 +60,9 @@ type Client struct {
 	// (common.ComputeExactScales), check the received level and float64 metadata, and decode in 256-bit at it.
 	HighPrecEncode bool
 	ExactOutScale  bool
-	exact          *common.ExactScales
+	// Res: the owners' models are NN3Res (the exact output scale and level are those of the NN3Res circuit).
+	Res   bool
+	exact *common.ExactScales
 	// ReleaseEvalKeys (runner memory option, setup key mode only): drop the client's own relinearization and
 	// rotation keys after RegisterKeys sent them to the CSP (they are not used again).
 	ReleaseEvalKeys bool
@@ -105,12 +107,43 @@ func (c *Client) RegisterKeys() (revexp.ClientSetup, error) {
 	if err != nil {
 		return revexp.ClientSetup{}, err
 	}
-	req := &pb.InferenceRequest{ClientId: c.clientID, PublicKey: pk, RelinearizationKey: rlk, RotationKeys: rtks,
+	// Large profiles (e.g. N16-R24A, 4.7 GB of client evaluation keys): a key registration above 3 GiB would exceed
+	// the gRPC 4 GiB frame, so the rotation keys are sent in further messages below 1 GiB each (first message: pk,
+	// rlk and the first rotation keys; then rotation keys only). Smaller registrations are one message, as before.
+	first, rest := rtks, [][]byte(nil)
+	size := len(pk) + len(rlk)
+	total := size
+	for _, b := range rtks {
+		total += len(b)
+	}
+	if total > 3<<30 {
+		for i, b := range rtks {
+			if i > 0 && size+len(b) >= 1<<30 {
+				first, rest = rtks[:i], rtks[i:]
+				break
+			}
+			size += len(b)
+		}
+	}
+	req := &pb.InferenceRequest{ClientId: c.clientID, PublicKey: pk, RelinearizationKey: rlk, RotationKeys: first,
 		RequestStartTime: time.Now().UnixNano()}
 	st := revexp.ClientSetup{ReqBytes: int64(proto.Size(req)), KeyBytes: n, KeyMode: "setup"}
 	t := time.Now()
 	if _, err := c.cspClient.RequestInference(context.Background(), req); err != nil {
 		return st, fmt.Errorf("key registration failed: %v", err)
+	}
+	for len(rest) > 0 {
+		var chunk [][]byte
+		size = 0
+		for len(rest) > 0 && (len(chunk) == 0 || size+len(rest[0]) < 1<<30) {
+			size += len(rest[0])
+			chunk, rest = append(chunk, rest[0]), rest[1:]
+		}
+		creq := &pb.InferenceRequest{ClientId: c.clientID, RotationKeys: chunk, RequestStartTime: time.Now().UnixNano()}
+		st.ReqBytes += int64(proto.Size(creq))
+		if _, err := c.cspClient.RequestInference(context.Background(), creq); err != nil {
+			return st, fmt.Errorf("key registration (rotation-key continuation) failed: %v", err)
+		}
 	}
 	st.RegisterMs = revexp.Ms(time.Since(t))
 	c.SendKeysPerQuery = false
@@ -313,7 +346,7 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 			return nil, fmt.Errorf("ExactOutScale needs HighPrecEncode")
 		}
 		if c.exact == nil {
-			es := common.ComputeExactScales(c.mkParams)
+			es := common.ComputeExactScales(c.mkParams, c.Res)
 			c.exact = &es
 		}
 		if encResult.Level() != c.exact.OutLevel || encResult.Scale != c.exact.Meta[3] {

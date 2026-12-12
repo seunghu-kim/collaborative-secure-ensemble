@@ -115,7 +115,36 @@ type CSPTrace struct {
 	EvalCtBytes         int64              `json:"eval_ct_bytes"`
 	Ops                 OpCounts           `json:"ops_total"`
 	Layers              []LayerProfile     `json:"layers,omitempty"`
-	Extra               map[string]float64 `json:"extra,omitempty"` // application-specific stages (e.g. LR soft / logit voting)
+	Extra               map[string]float64 `json:"extra,omitempty"`    // application-specific stages (e.g. LR soft / logit voting)
+	Parallel            *ParallelTrace     `json:"parallel,omitempty"` // owner-evaluation schedule (applications with --workers)
+}
+
+// ParallelTrace is the schedule of the CSP's per-owner model evaluations in one query. With Workers = 1 the owners are
+// evaluated one after another (published path); with Workers > 1 up to Workers owners are evaluated concurrently.
+// Times are relative to the start of the first owner's model/key loading.
+type ParallelTrace struct {
+	Workers int `json:"workers"`
+	// CSPWallMs: first owner's model/key loading starts -> encrypted owner sum done (real elapsed time, includes
+	// loading; same span as InferenceTotalMs except for the final memory release).
+	CSPWallMs float64 `json:"csp_wall_ms"`
+	// FirstEvalToSumMs: first owner's HE evaluation starts -> encrypted owner sum done.
+	FirstEvalToSumMs float64         `json:"first_eval_start_to_owner_sum_ms"`
+	OwnerLoadSumMs   float64         `json:"owner_load_sum_ms"` // sum over owners of model/key loading
+	OwnerEvalSumMs   float64         `json:"owner_eval_sum_ms"` // sum over owners of HE evaluation
+	OwnerSumMs       float64         `json:"owner_sum_ms"`      // encrypted additions of the owners' outputs (fixed owner order)
+	PerOwner         []OwnerSchedule `json:"per_owner"`
+	// VerifySequential (diagnostic --verify-sequential): result of re-evaluating every owner sequentially on the same
+	// input, keys and model ciphertexts and comparing the owner sums party by party, coefficient by coefficient.
+	VerifySequential string `json:"verify_sequential,omitempty"`
+}
+
+// OwnerSchedule: one owner's loading and evaluation interval (ms, relative to the first loading start).
+type OwnerSchedule struct {
+	Owner       string  `json:"owner"`
+	LoadStartMs float64 `json:"load_start_ms"`
+	LoadMs      float64 `json:"load_ms"`
+	EvalStartMs float64 `json:"eval_start_ms"`
+	EvalMs      float64 `json:"eval_ms"`
 }
 
 // ClientTrace is the client-side record of one query.
