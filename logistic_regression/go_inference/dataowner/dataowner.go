@@ -3,6 +3,7 @@ package dataowner
 import (
 	"context"
 	"fmt"
+	"logistic_regression/go_inference/exactlr"
 	"net"
 	"sync"
 	"time"
@@ -10,7 +11,7 @@ import (
 	pb "logistic_regression/go_inference/proto"
 	"secure-ensemble/pkg/encshare"
 	"secure-ensemble/pkg/logistic"
-	"secure-ensemble/pkg/revexp"
+	"secure-ensemble/pkg/measure"
 	"secure-ensemble/pkg/serialization"
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
@@ -56,12 +57,19 @@ type DataOwner struct {
 	timing    DataOwnerTiming
 	mu        sync.RWMutex
 
-	shares []revexp.OwnerShareTrace // share responses since the last DrainShares (LR: soft + logit per query)
-	enroll revexp.OwnerSetup
+	shares []measure.OwnerShareTrace // share responses since the last DrainShares (LR: soft + logit per query)
+	enroll measure.OwnerSetup
+
+	// Exact: encrypt the model for the LR-N15-D90 circuit (exactlr: 256-bit encoding, weights at 2^75, intercept
+	// at 2^150). MaxDecryptions > 0: refuse share requests beyond that many with the current key (warm-up and
+	// retries included); Decryptions counts every share computed with the current key.
+	Exact          bool
+	MaxDecryptions int
+	Decryptions    int
 }
 
 // DrainShares returns and clears the owner-side traces of the share responses served so far.
-func (d *DataOwner) DrainShares() []revexp.OwnerShareTrace {
+func (d *DataOwner) DrainShares() []measure.OwnerShareTrace {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := d.shares
@@ -70,13 +78,13 @@ func (d *DataOwner) DrainShares() []revexp.OwnerShareTrace {
 }
 
 // EnrollTrace returns the one-time key generation / model enrolment cost.
-func (d *DataOwner) EnrollTrace() revexp.OwnerSetup {
+func (d *DataOwner) EnrollTrace() measure.OwnerSetup {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	e := d.enroll
 	e.Owner = d.ownerID
-	e.KeyGenMs = revexp.Ms(d.timing.KeyGeneration)
-	e.ModelEncryptMs = revexp.Ms(d.timing.ModelEncryption)
+	e.KeyGenMs = measure.Ms(d.timing.KeyGeneration)
+	e.ModelEncryptMs = measure.Ms(d.timing.ModelEncryption)
 	return e
 }
 
@@ -124,6 +132,7 @@ func (d *DataOwner) GenerateKeys() error {
 
 	kgen := mkckks.NewKeyGenerator(d.mkParams)
 	d.sk, d.pk = kgen.GenKeyPair(d.ownerID)
+	d.Decryptions = 0 // new key
 	d.rlk = kgen.GenRelinearizationKey(d.sk)
 
 	rotations := getRotations(d.config)
@@ -143,6 +152,13 @@ func (d *DataOwner) EnrollModel(weights, intercept []float64) error {
 	// fmt.Printf("[DataOwner %s] Starting model enrollment process...\n", d.ownerID)
 
 	encryptStart := time.Now()
+	if d.Exact {
+		wv, bv := exactlr.ModelSlots(d.config, weights, intercept[0])
+		encWeights := exactlr.EncryptBig(d.mkParams, d.encryptor, wv, exactlr.LogInScale, d.pk)
+		encIntercept := exactlr.EncryptBig(d.mkParams, d.encryptor, bv, 2*exactlr.LogInScale, d.pk)
+		d.timing.ModelEncryption = time.Since(encryptStart)
+		return d.sendModel(encWeights, encIntercept)
+	}
 	weightMatrix := logistic.CreateWeightMatrix(weights, d.config.SampleCount)
 	weightsBatched := logistic.CreateBatchedMatrix(weightMatrix, d.config)
 	weightMsg := mkckks.NewMessage(d.mkParams)
@@ -161,7 +177,11 @@ func (d *DataOwner) EnrollModel(weights, intercept []float64) error {
 	copy(interceptMsg.Value, interceptBatched)
 	encIntercept := d.encryptor.EncryptMsgNew(interceptMsg, d.pk)
 	d.timing.ModelEncryption = time.Since(encryptStart)
+	return d.sendModel(encWeights, encIntercept)
+}
 
+// sendModel serializes and enrolls the encrypted model with the CSP (called with d.mu held).
+func (d *DataOwner) sendModel(encWeights, encIntercept *mkckks.Ciphertext) error {
 	serializationStart := time.Now().UnixNano()
 	tser := time.Now()
 	encWeightsBytes, err := serialization.SerializeCiphertext(encWeights)
@@ -198,7 +218,7 @@ func (d *DataOwner) EnrollModel(weights, intercept []float64) error {
 		RotationKeys:           allRtkBytes,
 		SerializationStartTime: serializationStart,
 	}
-	d.enroll.SerializeMs = revexp.Ms(time.Since(tser))
+	d.enroll.SerializeMs = measure.Ms(time.Since(tser))
 	d.enroll.ReqBytes = int64(proto.Size(req))
 	d.enroll.ModelBytes = int64(len(encWeightsBytes) + len(encInterceptBytes))
 	d.enroll.KeyBytes = int64(len(pkBytes) + len(rlkBytes))
@@ -207,7 +227,7 @@ func (d *DataOwner) EnrollModel(weights, intercept []float64) error {
 	}
 	trpc := time.Now()
 	_, err = d.cspClient.EnrollModel(context.Background(), req)
-	d.enroll.EnrollRPCMs = revexp.Ms(time.Since(trpc))
+	d.enroll.EnrollRPCMs = measure.Ms(time.Since(trpc))
 	if err != nil {
 		return err
 	}
@@ -229,6 +249,13 @@ func (d *DataOwner) PerformEncryptedPartialDecryptionShare(ctx context.Context, 
 	if sk == nil {
 		return nil, fmt.Errorf("data owner %s has no key", d.ownerID)
 	}
+	d.mu.Lock()
+	if d.MaxDecryptions > 0 && d.Decryptions >= d.MaxDecryptions {
+		d.mu.Unlock()
+		return nil, fmt.Errorf("data owner %s: decryption limit %d per key reached", d.ownerID, d.MaxDecryptions)
+	}
+	d.Decryptions++
+	d.mu.Unlock()
 	start := time.Now()
 	h0, h1, tm, err := encshare.OwnerRespond(d.mkParams, cfg, sk, req.EncryptedResult, req.ClientPublicKey, &d.pkCache)
 	if err != nil {
@@ -242,8 +269,8 @@ func (d *DataOwner) PerformEncryptedPartialDecryptionShare(ctx context.Context, 
 	}
 	d.mu.Lock()
 	d.timing.PartialDecryption = elapsed
-	d.shares = append(d.shares, revexp.OwnerShareTrace{HandlerMs: revexp.Ms(elapsed), DeserializeMs: revexp.Ms(tm.Deserialize),
-		ShareMs: revexp.Ms(tm.Share), ZeroEncMs: revexp.Ms(tm.ZeroEnc), SerializeMs: revexp.Ms(tm.Serialize),
+	d.shares = append(d.shares, measure.OwnerShareTrace{HandlerMs: measure.Ms(elapsed), DeserializeMs: measure.Ms(tm.Deserialize),
+		ShareMs: measure.Ms(tm.Share), ZeroEncMs: measure.Ms(tm.ZeroEnc), SerializeMs: measure.Ms(tm.Serialize),
 		ReqBytes: int64(proto.Size(req)), RespBytes: int64(proto.Size(resp))})
 	d.mu.Unlock()
 

@@ -39,7 +39,7 @@ import (
 	"cnn/svhn/go_inference/dataowner"
 	nn3 "cnn/svhn/go_inference/experiment"
 	"cnn/svhn/go_inference/server"
-	"secure-ensemble/pkg/revexp"
+	"secure-ensemble/pkg/measure"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/ldsec/lattigo/v2/ckks"
@@ -646,7 +646,7 @@ func main() {
 		"input ciphertext, weight ciphertexts and reference)")
 	profile := flag.String("profile", "runner", "CKKS profile (runner | N16-D80)")
 	encodeF := flag.String("encode", "float64", "plaintext encoder for input, weights, biases and masks: float64 | big256")
-	floodF := flag.String("flooding", "legacy", "owner flooding (pkg/revexp.ParseFlooding), e.g. exact-sigma2:<sigma^2>")
+	floodF := flag.String("flooding", "legacy", "owner flooding (pkg/measure.ParseFlooding), e.g. exact-sigma2:<sigma^2>")
 	flag.Parse()
 	if *queries == "" || *ckpt == "" || *out == "" {
 		flag.Usage()
@@ -668,7 +668,7 @@ func main() {
 	must(os.MkdirAll(*out, 0o755))
 	params, err := nn3.ProfileParameters(*profile)
 	must(err)
-	fcfg, err := revexp.ParseFlooding(*floodF)
+	fcfg, err := measure.ParseFlooding(*floodF)
 	must(err)
 	hp := *encodeF == "big256"
 	exactMode := false
@@ -806,7 +806,7 @@ func main() {
 				csp.DiagBiasAlt[id] = o.DiagEncryptBiasesAtScales(m, biasScales)
 			}
 		}
-		o.ClearKeys() // as revrun: the owner keeps only its secret key
+		o.ClearKeys() // as infer: the owner keeps only its secret key
 		all.AddSecretKey(secretKey(o))
 		owners = append(owners, o)
 	}
@@ -833,7 +833,7 @@ func main() {
 		"A": "runner path: Enc(0) accumulators in conv2/fc1, enrolled biases encoded at Delta",
 		"B": "diagnostic: conv2/fc1 inner and outer accumulators start from the first term; the four biases are " +
 			"encoded at the public-arithmetic scale of their linear sum (EncodeMsgNewScale) and encrypted by the owner",
-		"E": "exact scales (revision runner option): first-term accumulators; owners encode the four biases at the exact " +
+		"E": "exact scales (measurement runner option): first-term accumulators; owners encode the four biases at the exact " +
 			"rational scales of their linear sums (common.ComputeExactScales, 256-bit); client decodes at the exact output " +
 			"scale; eval is measured against Encode256(y*) at the exact output scale T (only the owner sum is measured)"}
 	results := map[string]map[string]*stageRec{}
@@ -910,7 +910,7 @@ func main() {
 				"Encode256(ideal circuit output over all 32768 slots) at the eval ciphertext's own level/scale. Observations, not bounds.",
 			"dataset": "svhn", "model": "NN3", "n": *n, "ckpt_dir": *ckpt, "ckpt_sha256": ckptSHA,
 			"queries": *queries, "queries_sha256": fileSHA(*queries), "row": *row, "index": q.index, "label": q.label,
-			"params":                     revexp.DescribeParams(*profile, params, nn3.RunnerRotations()),
+			"params":                     measure.DescribeParams(*profile, params, nn3.RunnerRotations()),
 			"csp_skip_global_key_copies": exactMode, "encoding": *encodeF, "flooding_spec": *floodF, "exact_output_scale_over_meta_minus_1": exactOverMeta,
 			"owner_flooding": owners[0].FloodingConfig().String(), "client_key_mode": "per query (client default)",
 			"public_key_hashes": ids, "secret_keys": "in-process only (reflection); never written",
@@ -933,7 +933,7 @@ func main() {
 				"csp_inference_total": cspTr.InferenceTotalMs / 1000, "measurement": measSec, "total": time.Since(tAll).Seconds()},
 			"csp_trace":    cspTr,
 			"client_trace": clTr,
-			"peak_rss_mib": revexp.PeakRSSMB(),
+			"peak_rss_mib": measure.PeakRSSMB(),
 			"created":      time.Now().Format(time.RFC3339),
 		}
 		if mode == "B" {
@@ -969,7 +969,7 @@ func main() {
 		fmt.Printf("pre-flooding logit max err %.3g; post-protocol logit max err %.3g vs reference (%.3g vs float64 forward); argmax he/ref/plain %d/%d/%d\n",
 			preMax, postMax, postVsPlainMax, argmax(he), argmax(refLogits), argmax(plain))
 		fmt.Printf("aggregated: L%d scale %.17g; client received L%d log2 scale %.15f\n", agg.Level, agg.ScaleExact, clTr.OutLevel, clTr.OutLogScale)
-		fmt.Printf("time: total %.0fs; peak RSS %.0f MiB\n", time.Since(tAll).Seconds(), revexp.PeakRSSMB())
+		fmt.Printf("time: total %.0fs; peak RSS %.0f MiB\n", time.Since(tAll).Seconds(), measure.PeakRSSMB())
 
 		results[mode], resultOrder[mode], summaries[mode] = recs, order, summary
 		cts = nil

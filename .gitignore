@@ -113,6 +113,7 @@ claude_reports/
 CLAUDE.md
 CLAUDE.local.md
 
-# revision experiment data and outputs (large, local)
-revision/data/
-revision/outputs/
+# experiment data and outputs (large, local; defaults of $CSE_DATA_ROOT / $CSE_OUT_ROOT)
+/data/
+/outputs/
+.pytest_cache/

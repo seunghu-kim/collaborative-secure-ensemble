@@ -29,7 +29,7 @@ import (
 	"cnn/mnist/go_inference/common"
 	"cnn/mnist/go_inference/dataowner"
 	"cnn/mnist/go_inference/server"
-	"secure-ensemble/pkg/revexp"
+	"secure-ensemble/pkg/measure"
 
 	"github.com/ldsec/lattigo/v2/ckks"
 	"github.com/ldsec/lattigo/v2/ring"
@@ -901,13 +901,13 @@ func runLayers(params mkckks.Parameters, models []modelParams, qs []query, keyse
 		"what": "NN1 stage-wise pre-flooding error: phase(stage ct) - Encode256(exact stage output) at the stage's " +
 			"actual level and scale; delta = 256-bit decode of that error / scale; pred = propagation of the " +
 			"operands' observed errors through the exact operation (incl. unaligned-scale additions); fresh = delta - pred",
-		"profile": profile, "params": revexp.DescribeParams(profile, params, nil), "flooding": fcfg.String(),
+		"profile": profile, "params": measure.DescribeParams(profile, params, nil), "flooding": fcfg.String(),
 		"plaintext_encoder": map[bool]string{false: "float64 (Lattigo v2.3 Encoder)", true: "big256 (Lattigo v2.3 EncoderBigComplex, 256-bit)"}[common.HighPrecEncode],
 		"eval_only":         evalOnly, "release_eval_keys": releaseEvalKeys, "scale_modes": exactModes, "gomemlimit_env": os.Getenv("GOMEMLIMIT"),
 		"flooding_spec": floodSpec, "ckpt_dir": ckptDir, "ckpt_sha256": ckptSHA, "queries": queriesPath,
 		"queries_sha256": fileSHA(queriesPath), "inputs": len(qs), "keysets": keysets, "N": params.N(), "gap": gap,
 		"secret_keys": "in-process only (reflection); never written", "created": time.Now().Format(time.RFC3339),
-		"peak_rss_mib":         revexp.PeakRSSMB(),
+		"peak_rss_mib":         measure.PeakRSSMB(),
 		"acc_init_modes":       accModes,
 		"fc1_bias_modes":       biasModes,
 		"fc1_bias_matched_S_a": saLog,

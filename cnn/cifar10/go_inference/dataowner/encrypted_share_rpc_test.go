@@ -1,6 +1,6 @@
 package dataowner
 
-// R1-3 v4 regression tests for the data-owner decryption RPCs:
+// Regression tests for the data-owner decryption RPCs:
 //   - the raw-share RPC PerformPartialDecryptionShare is no longer served;
 //   - PerformEncryptedPartialDecryptionShare returns only (party_id, h0, h1),
 //     with h_i at the ciphertext level, fresh per request, and the aggregate

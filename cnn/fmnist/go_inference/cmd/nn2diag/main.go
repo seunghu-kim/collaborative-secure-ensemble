@@ -1,4 +1,4 @@
-// Command nn2diag (diagnostics, revision flooding pilot): Fashion-MNIST NN2, ONE validation input, fresh keys.
+// Command nn2diag (diagnostics, flooding pilot): Fashion-MNIST NN2, ONE validation input, fresh keys.
 // Runs the real encrypted-share protocol in-process and measures only the final owner-sum ciphertext before
 // flooding: e_eval = phase(eval; all test secret keys) - Encode256(y*) where y* is the 256-bit slot-wise replay of
 // the CSP circuit (conv -> square -> fc1 -> square -> fc2, summed over owners) over all 8192 slots, encoded at the
@@ -33,7 +33,7 @@ import (
 	"cnn/fmnist/go_inference/dataowner"
 	fmnist "cnn/fmnist/go_inference/experiement"
 	"cnn/fmnist/go_inference/server"
-	"secure-ensemble/pkg/revexp"
+	"secure-ensemble/pkg/measure"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/ldsec/lattigo/v2/ckks"
@@ -437,7 +437,7 @@ func main() {
 	profile := flag.String("profile", "runner", "CKKS profile (runner | N15-D76 | N15-D76-P45 | N15-D78-P45 | N15-D81-P45)")
 	encodeF := flag.String("encode", "float64", "float64 | big256")
 	exact := flag.Bool("exact", false, "exact scales (biases at T_k, first-term accumulators, client exact decode); needs big256")
-	floodF := flag.String("flooding", "legacy", "owner flooding (pkg/revexp.ParseFlooding)")
+	floodF := flag.String("flooding", "legacy", "owner flooding (pkg/measure.ParseFlooding)")
 	out := flag.String("out", "", "output dir")
 	flag.Parse()
 	must := func(err error) {
@@ -450,7 +450,7 @@ func main() {
 	must(os.MkdirAll(*out, 0o755))
 	params, err := fmnist.ProfileParameters(*profile)
 	must(err)
-	fcfg, err := revexp.ParseFlooding(*floodF)
+	fcfg, err := measure.ParseFlooding(*floodF)
 	must(err)
 	hp := *encodeF == "big256"
 	if *exact && !hp {
@@ -594,7 +594,7 @@ func main() {
 				"after the owners' flooding. Observations, not bounds.",
 			"dataset": "fmnist", "model": "NN2", "n": *n, "index": q.index, "label": q.label, "queries": *queries,
 			"queries_sha256": fileSHA(*queries), "ckpt_dir": *ckpt, "ckpt_sha256": shas, "profile": *profile,
-			"params": revexp.DescribeParams(*profile, params, fmnist.RunnerRotations()), "encoding": *encodeF, "exact": *exact,
+			"params": measure.DescribeParams(*profile, params, fmnist.RunnerRotations()), "encoding": *encodeF, "exact": *exact,
 			"flooding": fcfg.String(), "flooding_sigma2": fcfg.Sigma2, "public_key_hashes": ids,
 			"eval_level": l, "eval_scale_meta": evalCt.Scale, "eval_log2_scale_meta": math.Log2(evalCt.Scale),
 			"exact_output_scale_over_meta_minus_1": exactOverMeta, "output_log2_scale_used_for_decoding": tOutLog2,
@@ -606,7 +606,7 @@ func main() {
 			"post_protocol_logit_max_abs_err": mx, "post_protocol_logit_rmse": math.Sqrt(se / 10),
 			"client_received_level": ctr.OutLevel, "client_received_log2_scale": ctr.OutLogScale,
 			"seconds":      map[string]float64{"setup": setupSec, "query": querySec, "total": time.Since(tAll).Seconds()},
-			"peak_rss_mib": revexp.PeakRSSMB(), "secret_keys": "in-process only (reflection); never written",
+			"peak_rss_mib": measure.PeakRSSMB(), "secret_keys": "in-process only (reflection); never written",
 			"created": time.Now().Format(time.RFC3339),
 		}
 		b, _ := json.MarshalIndent(sum, "", " ")
@@ -618,7 +618,7 @@ func main() {
 		fmt.Printf("eval L%d log2 scale %.12f (decode at 2^%.9f): log2||e_eval||_2 = %.3f (linf %.3f); exact/meta-1 %.4e; phase linf 2^%.2f vs Q_l/2 2^%.2f\n",
 			l, math.Log2(evalCt.Scale), tOutLog2, nm.L2Log2, nm.LinfLog2, exactOverMeta, phN.LinfLog2, logQl-1)
 		fmt.Printf("client received L%d log2 scale %.12f; argmax ref/he %d/%d, margin %.5f; post-protocol logit max err %.4g rmse %.4g; setup %.1fs query %.1fs; peak RSS %.0f MiB\n",
-			ctr.OutLevel, ctr.OutLogScale, argmax(refLogits), argmax(he[:10]), b1-b2, mx, math.Sqrt(se/10), setupSec, querySec, revexp.PeakRSSMB())
+			ctr.OutLevel, ctr.OutLogScale, argmax(refLogits), argmax(he[:10]), b1-b2, mx, math.Sqrt(se/10), setupSec, querySec, measure.PeakRSSMB())
 	}
 	csp.Close()
 	for _, c := range cleanups {

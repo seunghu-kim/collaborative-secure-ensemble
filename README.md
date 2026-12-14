@@ -57,12 +57,19 @@ go mod tidy
 .
 ├── baseline/                # FedAvg and FedProx baseline experiments
 │   ├── cnn/                 # CNN baselines using FedGen [3] (submodule)
+│   ├── cse_fl/              # FedAvg / FedProx / SCAFFOLD of the Information Sciences experiments (Python)
 │   └── logistic/            # Baseline logistic regression models
 ├── cnn/                     # Secure inference experiments with CNNs
+│   └── cse_nn/              # Neural-network splits, training, evaluation and HE query export (Python)
+├── cse_common/              # Python helpers shared by the experiment packages (paths, provenance)
 ├── logistic_regression/     # Secure inference experiments with logistic regression
 ├── pkg/                     # Shared Go modules (e.g., activation functions, serialization)
+├── scripts/                 # Experiment drivers: nn/ (GPU pipeline), he/ (HE batches, flooding), server/
 ├── snu-mghe/                # Multi-key homomorphic encryption scheme [2] (submodule)
+├── tests/                   # Python tests
 ```
+
+The Information Sciences experiments (splits, tuning, FL baselines, HE runs with exact flooding) are documented in [EXPERIMENTS.md](EXPERIMENTS.md); every command there runs from the repository root.
 
 ### `cnn/`
 

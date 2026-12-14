@@ -1,4 +1,4 @@
-// Package encshare wires the encrypted partial-decryption response (R1-3 v4)
+// Package encshare wires the encrypted partial-decryption response
 // into the applications: data owners return
 //
 //	h_i0 = c_i*s_i + phi_i + r_i0,  h_i1 = r_i1,  (r_i0, r_i1) <- Enc_pkC(0) fresh per request,

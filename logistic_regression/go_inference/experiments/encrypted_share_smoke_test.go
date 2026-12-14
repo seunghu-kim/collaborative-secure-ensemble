@@ -1,6 +1,6 @@
 package experiments
 
-// R1-3 v4, Section 5.B/6: encrypted-share response on the REAL LR pipeline.
+// Encrypted-share response on the REAL LR pipeline.
 //
 // Run with: ENC_SHARE=1 go test -run TestLREncryptedShareSmoke -v -timeout 0
 //

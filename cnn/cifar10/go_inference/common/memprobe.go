@@ -1,6 +1,6 @@
 package common
 
-// Memory diagnostics. Off unless CSE_MEMPROBE=<jsonl path> is set (cmd/revrun, cmd/nn3diag). Each probe writes
+// Memory diagnostics. Off unless CSE_MEMPROBE=<jsonl path> is set (cmd/infer, cmd/nn3diag). Each probe writes
 // one JSON line: process VmRSS / VmHWM (peak RSS) from /proc/self/status, Go heap before a forced GC (HeapAlloc,
 // HeapInuse, HeapSys, Sys, NumGC, PauseTotal), the live heap after runtime.GC(), and the GC time of that forced GC.
 // With CSE_HEAPPROF=<dir>, an inuse-space heap profile is written at every probe (after the GC).

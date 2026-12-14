@@ -13,7 +13,7 @@ import (
 
 	"cnn/svhn/go_inference/common"
 	pb "cnn/svhn/go_inference/proto"
-	"secure-ensemble/pkg/revexp"
+	"secure-ensemble/pkg/measure"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
@@ -49,13 +49,13 @@ type Client struct {
 	// SendKeysPerQuery = true (default, legacy) sends pk/rlk/rotation keys with
 	// every request; RegisterKeys switches to one-time key registration.
 	SendKeysPerQuery bool
-	last             revexp.ClientTrace
+	last             measure.ClientTrace
 
 	// ReuseEncryptedInput (diagnostics only): a request whose input equals the previous one resends the
 	// previous input ciphertexts (serialized) instead of encrypting again, so two CSP variants see the
 	// same encrypted input.
 	ReuseEncryptedInput bool
-	// Numerics options of the revision runner. HighPrecEncode: encode the input with the 256-bit encoder.
+	// Numerics options of the measurement runner. HighPrecEncode: encode the input with the 256-bit encoder.
 	// ExactOutScale (needs HighPrecEncode): compute the exact output scale from the public profile and circuit
 	// (common.ComputeExactScales), check the received level and float64 metadata, and decode in 256-bit at it.
 	HighPrecEncode bool
@@ -70,7 +70,7 @@ type Client struct {
 }
 
 // LastTrace returns the client-side measurements of the most recent query.
-func (c *Client) LastTrace() revexp.ClientTrace {
+func (c *Client) LastTrace() measure.ClientTrace {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.last
@@ -98,21 +98,21 @@ func (c *Client) serializeKeys() (pk, rlk []byte, rtks [][]byte, n int64, err er
 
 // RegisterKeys sends the client's evaluation keys once (a request without
 // input) and stops sending them with each query. It returns the one-time cost.
-func (c *Client) RegisterKeys() (revexp.ClientSetup, error) {
+func (c *Client) RegisterKeys() (measure.ClientSetup, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	pk, rlk, rtks, n, err := c.serializeKeys()
 	if err != nil {
-		return revexp.ClientSetup{}, err
+		return measure.ClientSetup{}, err
 	}
 	req := &pb.InferenceRequest{ClientId: c.clientID, PublicKey: pk, RelinearizationKey: rlk, RotationKeys: rtks,
 		RequestStartTime: time.Now().UnixNano()}
-	st := revexp.ClientSetup{ReqBytes: int64(proto.Size(req)), KeyBytes: n, KeyMode: "setup"}
+	st := measure.ClientSetup{ReqBytes: int64(proto.Size(req)), KeyBytes: n, KeyMode: "setup"}
 	t := time.Now()
 	if _, err := c.cspClient.RequestInference(context.Background(), req); err != nil {
 		return st, fmt.Errorf("key registration failed: %v", err)
 	}
-	st.RegisterMs = revexp.Ms(time.Since(t))
+	st.RegisterMs = measure.Ms(time.Since(t))
 	c.SendKeysPerQuery = false
 	if c.ReleaseEvalKeys {
 		req, pk, rlk, rtks = nil, nil, nil, nil
@@ -233,7 +233,7 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	tAll := time.Now()
-	var tr revexp.ClientTrace
+	var tr measure.ClientTrace
 
 	reuse := c.ReuseEncryptedInput && c.lastInputBytes != nil && sameInput(c.lastInput, input)
 	encryptStart := time.Now()
@@ -246,7 +246,7 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 		}
 	}
 	c.timing.DataEncryptionStats.AddSample(time.Since(encryptStart))
-	tr.EncodeEncryptMs = revexp.Ms(time.Since(encryptStart))
+	tr.EncodeEncryptMs = measure.Ms(time.Since(encryptStart))
 
 	ts := time.Now()
 	req := &pb.InferenceRequest{ClientId: c.clientID}
@@ -283,7 +283,7 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	runtime.GC()
 	req.EncryptedInput = encInputBytes
 	req.RequestStartTime = time.Now().UnixNano()
-	tr.SerializeMs = revexp.Ms(time.Since(ts))
+	tr.SerializeMs = measure.Ms(time.Since(ts))
 	tr.ReqBytes = int64(proto.Size(req))
 
 	tr0 := time.Now()
@@ -291,7 +291,7 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("inference request failed: %v", err)
 	}
-	tr.RPCWallMs = revexp.Ms(time.Since(tr0))
+	tr.RPCWallMs = measure.Ms(time.Since(tr0))
 	tr.RespBytes = int64(proto.Size(resp))
 
 	decryptStart := time.Now()
@@ -301,8 +301,8 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to deserialize result: %v", err)
 	}
-	tr.DeserializeMs = revexp.Ms(time.Since(decryptStart))
-	tr.OutLevel, tr.OutLogScale = encResult.Level(), revexp.LogScale(encResult)
+	tr.DeserializeMs = measure.Ms(time.Since(decryptStart))
+	tr.OutLevel, tr.OutLogScale = encResult.Level(), measure.LogScale(encResult)
 
 	td := time.Now()
 	skSet := mkrlwe.NewSecretKeySet()
@@ -336,8 +336,8 @@ func (c *Client) RequestInference(input []float64) ([]float64, error) {
 
 	encResult = nil
 	skSet = nil
-	tr.DecryptMs = revexp.Ms(time.Since(td))
-	tr.TotalMs = revexp.Ms(time.Since(tAll))
+	tr.DecryptMs = measure.Ms(time.Since(td))
+	tr.TotalMs = measure.Ms(time.Since(tAll))
 	c.last = tr
 	runtime.GC()
 

@@ -1,6 +1,6 @@
 package mnist_ensemble
 
-// R1-3 (final): exact discrete Gaussian flooding (CKS20) on the REAL MNIST
+// Exact discrete Gaussian flooding (CKS20) on the REAL MNIST
 // path, test-only profile MNIST-N15-D60 (Delta = 2^60), n = 2 owners, the
 // first 8 test inputs.
 //

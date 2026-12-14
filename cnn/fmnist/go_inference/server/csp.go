@@ -11,7 +11,7 @@ import (
 	"cnn/fmnist/go_inference/common"
 	pb "cnn/fmnist/go_inference/proto"
 	"secure-ensemble/pkg/encshare"
-	"secure-ensemble/pkg/revexp"
+	"secure-ensemble/pkg/measure"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
@@ -43,7 +43,7 @@ type CSPServer struct {
 	mu sync.RWMutex
 
 	mkParams  mkckks.Parameters
-	evaluator *revexp.CountingEvaluator // counts ct-ct / ct-pt multiplications, rotations, ...
+	evaluator *measure.CountingEvaluator // counts ct-ct / ct-pt multiplications, rotations, ...
 	encryptor *mkckks.Encryptor
 
 	timing          CSPTiming
@@ -57,7 +57,7 @@ type CSPServer struct {
 	dataOwnerConns   map[string]*grpc.ClientConn
 
 	zeroCache map[string]*mkckks.Ciphertext
-	// Revision runner options (default false = published path). AccFirst: the fc1 / vecRots accumulators start
+	// Measurement runner options (default false = published path). AccFirst: the fc1 / vecRots accumulators start
 	// from their first term instead of Enc(0) (no unequal-scale additions; required with exact bias scales).
 	// HighPrecEncode: encode the plaintext masks with the 256-bit encoder.
 	AccFirst       bool
@@ -66,11 +66,11 @@ type CSPServer struct {
 	// before the decryption protocol.
 	DiagEvalHook func(*mkckks.Ciphertext)
 
-	// revision instrumentation (see pkg/revexp)
-	OwnerTimeout  time.Duration    // timeout of one owner share RPC (legacy: 5 s)
-	prof          *revexp.Profiler // per-layer profile of the current request (nil: off)
-	clientPKBytes []byte           // client pk registered once (setup key mode), forwarded to owners
-	last          revexp.CSPTrace
+	// measurement instrumentation (see pkg/measure)
+	OwnerTimeout  time.Duration     // timeout of one owner share RPC (legacy: 5 s)
+	prof          *measure.Profiler // per-layer profile of the current request (nil: off)
+	clientPKBytes []byte            // client pk registered once (setup key mode), forwarded to owners
+	last          measure.CSPTrace
 }
 
 // SetLayerProfile selects "none", "basic" (per-layer time/ops/levels) or "detailed" (+ Go heap).
@@ -81,11 +81,11 @@ func (s *CSPServer) SetLayerProfile(mode string) {
 		s.prof = nil
 		return
 	}
-	s.prof = &revexp.Profiler{Ev: s.evaluator, Enabled: true, Detailed: mode == "detailed"}
+	s.prof = &measure.Profiler{Ev: s.evaluator, Enabled: true, Detailed: mode == "detailed"}
 }
 
 // LastTrace returns the CSP-side measurements of the most recent request.
-func (s *CSPServer) LastTrace() revexp.CSPTrace {
+func (s *CSPServer) LastTrace() measure.CSPTrace {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.last
@@ -94,7 +94,7 @@ func (s *CSPServer) LastTrace() revexp.CSPTrace {
 func NewCSPServer(params mkckks.Parameters) *CSPServer {
 	return &CSPServer{
 		mkParams:         params,
-		evaluator:        revexp.NewCountingEvaluator(params),
+		evaluator:        measure.NewCountingEvaluator(params),
 		encryptor:        mkckks.NewEncryptor(params),
 		encryptedModels:  make(map[string]*EncryptedFMNISTModel),
 		pkSet:            mkrlwe.NewPublicKeyKeySet(),
@@ -303,7 +303,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	hStart := time.Now()
-	tr := revexp.CSPTrace{InferencePerOwnerMs: map[string]float64{}}
+	tr := measure.CSPTrace{InferencePerOwnerMs: map[string]float64{}}
 
 	deserializeEnd := time.Now().UnixNano()
 	s.timing.ClientTransferStats.AddSample(time.Duration(deserializeEnd - req.SerializationStartTime))
@@ -325,7 +325,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 			}
 		}
 		s.clientPKBytes = req.PublicKey
-		tr.KeyDeserializeMs = revexp.Ms(time.Since(tk))
+		tr.KeyDeserializeMs = measure.Ms(time.Since(tk))
 	}
 	if len(req.EncryptedInput) == 0 { // key registration only
 		return &pb.InferenceResponse{}, nil
@@ -343,7 +343,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	if err != nil {
 		return nil, fmt.Errorf("failed to deserialize input: %v", err)
 	}
-	tr.InputDeserializeMs = revexp.Ms(time.Since(t))
+	tr.InputDeserializeMs = measure.Ms(time.Since(t))
 
 	ownerIDs := make([]string, 0, len(s.encryptedModels))
 	for ownerID := range s.encryptedModels {
@@ -365,11 +365,11 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 			s.prof.Owner = oid
 		}
 		result := s.performInference(encInput, s.encryptedModels[oid])
-		tr.InferencePerOwnerMs[oid] = revexp.Ms(time.Since(to))
+		tr.InferencePerOwnerMs[oid] = measure.Ms(time.Since(to))
 		predictions = append(predictions, result)
 	}
 	s.timing.InferenceStats.AddSample(time.Since(inferenceStart))
-	tr.InferenceTotalMs = revexp.Ms(time.Since(inferenceStart))
+	tr.InferenceTotalMs = measure.Ms(time.Since(inferenceStart))
 
 	ensembleStart := time.Now()
 	ensembleResult := s.performEnsemble(predictions)
@@ -378,8 +378,8 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	}
 	s.timing.EnsembleStats.AddSample(time.Since(ensembleStart))
 	s.timing.TotalComputeStats.AddSample(time.Since(computeStart))
-	tr.EnsembleMs = revexp.Ms(time.Since(ensembleStart))
-	tr.EvalLevel, tr.EvalLogScale, tr.EvalParties = ensembleResult.Level(), revexp.LogScale(ensembleResult), len(ensembleResult.Value)-1
+	tr.EnsembleMs = measure.Ms(time.Since(ensembleStart))
+	tr.EvalLevel, tr.EvalLogScale, tr.EvalParties = ensembleResult.Level(), measure.LogScale(ensembleResult), len(ensembleResult.Value)-1
 
 	decryptionStart := time.Now().UnixNano()
 	ctForAgg := ensembleResult.CopyNew()
@@ -389,7 +389,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize result: %v", err)
 	}
-	tr.SerializeEvalMs = revexp.Ms(time.Since(t))
+	tr.SerializeEvalMs = measure.Ms(time.Since(t))
 	tr.EvalCtBytes = int64(len(ctBytes))
 
 	// Encrypted-share decryption: each owner returns (h0, h1) under the client
@@ -403,7 +403,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		id  string
 		res *pb.EncryptedPartialDecryptionShareResponse
 		err error
-		rpc revexp.OwnerRPC
+		rpc measure.OwnerRPC
 	}
 	wg := sync.WaitGroup{}
 	ch := make(chan out, len(ownerIDs))
@@ -421,10 +421,10 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 				SerializationStartTime: time.Now().UnixNano(),
 				ClientPublicKey:        clientPK,
 			}
-			r := revexp.OwnerRPC{Owner: oid, ReqBytes: int64(proto.Size(preq))}
+			r := measure.OwnerRPC{Owner: oid, ReqBytes: int64(proto.Size(preq))}
 			ts := time.Now()
 			resp, err := s.dataOwnerClients[oid].PerformEncryptedPartialDecryptionShare(cctx, preq)
-			r.RPCWallMs = revexp.Ms(time.Since(ts))
+			r.RPCWallMs = measure.Ms(time.Since(ts))
 			if err == nil {
 				r.RespBytes = int64(proto.Size(resp))
 			}
@@ -433,7 +433,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	}
 	wg.Wait()
 	close(ch)
-	tr.OwnerStageWallMs = revexp.Ms(time.Since(stageStart))
+	tr.OwnerStageWallMs = measure.Ms(time.Since(stageStart))
 
 	responses := make(map[string]encshare.Response, len(ownerIDs))
 	for v := range ch {
@@ -451,7 +451,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	if err != nil {
 		return nil, fmt.Errorf("share aggregation: %v", err)
 	}
-	tr.AggregateMs = revexp.Ms(time.Since(t))
+	tr.AggregateMs = measure.Ms(time.Since(t))
 	tr.AggLevel = ctForAgg.Level()
 
 	t = time.Now()
@@ -459,12 +459,12 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize results: %v", err)
 	}
-	tr.SerializeResultMs = revexp.Ms(time.Since(t))
+	tr.SerializeResultMs = measure.Ms(time.Since(t))
 	tr.Ops = s.evaluator.C.Sub(c0)
 	if s.prof != nil {
-		tr.Layers = append([]revexp.LayerProfile(nil), s.prof.Layers...)
+		tr.Layers = append([]measure.LayerProfile(nil), s.prof.Layers...)
 	}
-	tr.HandlerMs = revexp.Ms(time.Since(hStart))
+	tr.HandlerMs = measure.Ms(time.Since(hStart))
 	s.last = tr
 
 	return &pb.InferenceResponse{

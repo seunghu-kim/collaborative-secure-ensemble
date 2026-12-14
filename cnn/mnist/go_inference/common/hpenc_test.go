@@ -112,7 +112,7 @@ func TestHighPrecReduced(t *testing.T) {
 }
 
 // The public exact-scale computation must reproduce the scales observed in the floodpilot pilot
-// (revision/outputs/pilot/mnist_formal_flood_n2/hp256_exact): S_a, S_b equal to the ciphertext metadata,
+// (<out-root>/pilot/mnist_formal_flood_n2/hp256_exact): S_a, S_b equal to the ciphertext metadata,
 // T_a/S_a - 1 = 3.523318e-17, T_b/S_b - 1 = 1.195976e-16, output at level 2.
 func TestComputeExactScalesD100(t *testing.T) {
 	params, err := mnist.ProfileParameters("N15-D100")

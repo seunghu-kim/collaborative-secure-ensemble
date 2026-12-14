@@ -1,6 +1,6 @@
 package experiments
 
-// R1-3 parameter audit (diagnostic only) on the REAL LR gRPC path.
+// Parameter audit (diagnostic only) on the REAL LR gRPC path.
 //
 //	PARAM_AUDIT=1 go test -run TestParamAuditLR -v -timeout 0
 //

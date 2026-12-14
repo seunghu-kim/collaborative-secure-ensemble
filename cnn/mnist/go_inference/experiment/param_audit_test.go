@@ -1,6 +1,6 @@
 package mnist_ensemble
 
-// R1-3 parameter audit (diagnostic only) on the REAL MNIST gRPC path.
+// Parameter audit (diagnostic only) on the REAL MNIST gRPC path.
 //
 //	PARAM_AUDIT=1 go test -run TestParamAuditMNIST -v -timeout 0
 //

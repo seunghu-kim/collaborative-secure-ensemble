@@ -1,4 +1,4 @@
-// Command floodpilot is the R1-3 parameter pilot for MNIST (NN1). For every
+// Command floodpilot is the parameter pilot for MNIST (NN1). For every
 // independent test key set and every input it runs the REAL encrypted-share
 // protocol once and measures, on the SAME evaluated ciphertext:
 //
@@ -44,7 +44,7 @@ import (
 	"cnn/mnist/go_inference/dataowner"
 	mnist "cnn/mnist/go_inference/experiment"
 	"cnn/mnist/go_inference/server"
-	"secure-ensemble/pkg/revexp"
+	"secure-ensemble/pkg/measure"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/ldsec/lattigo/v2/ckks"
@@ -504,7 +504,7 @@ func main() {
 	ckpt := flag.String("ckpt-dir", "", "dir with model_params<i>.json")
 	n := flag.Int("n", 2, "owners")
 	profile := flag.String("profile", "N15-D60", "CKKS profile")
-	flood := flag.String("flooding", "exact-pow2:49", "flooding spec (pkg/revexp.ParseFlooding)")
+	flood := flag.String("flooding", "exact-pow2:49", "flooding spec (pkg/measure.ParseFlooding)")
 	out := flag.String("out", "", "output dir")
 	mode := flag.String("mode", "final", "final: pre/post-flooding totals (records.jsonl); layers: stage-wise errors (layers.jsonl)")
 	fc1bias := flag.String("fc1bias", "delta", "layers mode: fc1 bias encoding, delta | matched (encoded at the fc1 linear-sum scale S_a; diagnostics) | both (delta then matched, same input ciphertext)")
@@ -543,7 +543,7 @@ func main() {
 	must(os.MkdirAll(*out, 0o755))
 	params, err := mnist.ProfileParameters(*profile)
 	must(err)
-	fcfg, err := revexp.ParseFlooding(*flood)
+	fcfg, err := measure.ParseFlooding(*flood)
 	must(err)
 	cp := ckksParams(params)
 	ringQ := params.RingQ()
@@ -780,9 +780,9 @@ func main() {
 			upd("fc2.bias", v)
 		}
 	}
-	desc := revexp.DescribeParams(*profile, params, mnist.RunnerRotations())
+	desc := measure.DescribeParams(*profile, params, mnist.RunnerRotations())
 	meta := map[string]interface{}{
-		"what": "R1-3 MNIST flooding pilot: (a) pre-flooding coefficient error of the evaluated ciphertext vs " +
+		"what": "MNIST flooding pilot: (a) pre-flooding coefficient error of the evaluated ciphertext vs " +
 			"Encode(y*), (b) end-to-end encrypted-share result vs the plaintext model, paired on the same ciphertext",
 		"profile": *profile, "params": desc, "flooding": fcfg.String(), "flooding_spec": *flood,
 		"sampler": fcfg.Distribution.String(), "n_owners": *n, "ckpt_dir": *ckpt, "ckpt_sha256": ckptSHA,
@@ -796,7 +796,7 @@ func main() {
 		"secret_keys": "read in-process by reflection to compute phases; never written",
 		"q_per_key": "every query of one key set is one evaluated ciphertext partially decrypted once by every owner " +
 			"under that owner's key: q(owner key) = number of queries answered with the key set",
-		"created": time.Now().Format(time.RFC3339), "peak_rss_mib": revexp.PeakRSSMB(),
+		"created": time.Now().Format(time.RFC3339), "peak_rss_mib": measure.PeakRSSMB(),
 	}
 	b, _ := json.MarshalIndent(meta, "", " ")
 	must(os.WriteFile(filepath.Join(*out, "meta.json"), b, 0o644))

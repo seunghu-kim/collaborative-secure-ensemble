@@ -11,7 +11,7 @@ import (
 	"cnn/cifar10/go_inference/common"
 	pb "cnn/cifar10/go_inference/proto"
 	"secure-ensemble/pkg/encshare"
-	"secure-ensemble/pkg/revexp"
+	"secure-ensemble/pkg/measure"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
@@ -46,10 +46,10 @@ type DataOwner struct {
 	timing    DataOwnerTiming
 	mu        sync.RWMutex
 
-	lastShare revexp.OwnerShareTrace
-	enroll    revexp.OwnerSetup
+	lastShare measure.OwnerShareTrace
+	enroll    measure.OwnerSetup
 
-	// Numerics options of the revision runner (set before EnrollModel; default: the published path).
+	// Numerics options of the measurement runner (set before EnrollModel; default: the published path).
 	// HighPrecEncode: encode the enrolled weights and biases with the 256-bit encoder (common.EncodeMsgHP).
 	// ExactBiasScales (needs HighPrecEncode): encode the conv1 / conv2 / fc1 / fc2 bias at the exact rational
 	// scale of the linear sum it is added to (common.ComputeExactScales: public profile and circuit only).
@@ -58,20 +58,20 @@ type DataOwner struct {
 }
 
 // LastShare returns the owner-side cost of the most recent share response.
-func (d *DataOwner) LastShare() revexp.OwnerShareTrace {
+func (d *DataOwner) LastShare() measure.OwnerShareTrace {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	return d.lastShare
 }
 
 // EnrollTrace returns the one-time key generation / model enrolment cost.
-func (d *DataOwner) EnrollTrace() revexp.OwnerSetup {
+func (d *DataOwner) EnrollTrace() measure.OwnerSetup {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	e := d.enroll
 	e.Owner = d.ownerID
-	e.KeyGenMs = revexp.Ms(d.timing.KeyGenStats.Mean)
-	e.ModelEncryptMs = revexp.Ms(d.timing.ModelEncryptionStats.Mean)
+	e.KeyGenMs = measure.Ms(d.timing.KeyGenStats.Mean)
+	e.ModelEncryptMs = measure.Ms(d.timing.ModelEncryptionStats.Mean)
 	return e
 }
 
@@ -316,7 +316,7 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 		RotationKeys:       allRtkBytes,
 		RequestStartTime:   time.Now().UnixNano(),
 	}
-	d.enroll.SerializeMs = revexp.Ms(time.Since(tser))
+	d.enroll.SerializeMs = measure.Ms(time.Since(tser))
 	d.enroll.ReqBytes = int64(proto.Size(req))
 	for _, g := range [][][]byte{conv1WeightsBytes, conv2WeightsBytes, fc1WeightsBytes, resW, resB,
 		{conv1BiasBytes, conv2BiasBytes, fc1BiasBytes, fc2WeightsBytes, fc2BiasBytes}} {
@@ -387,7 +387,7 @@ func (d *DataOwner) EnrollModel(modelParams *common.ModelParams) error {
 			RotationKeys: chunk, RequestStartTime: time.Now().UnixNano()})
 		d.enroll.ExtraRPCs++
 	}
-	d.enroll.EnrollRPCMs = revexp.Ms(time.Since(trpc))
+	d.enroll.EnrollRPCMs = measure.Ms(time.Since(trpc))
 	req = nil
 
 	runtime.GC()
@@ -680,8 +680,8 @@ func (d *DataOwner) PerformEncryptedPartialDecryptionShare(ctx context.Context, 
 		H0:      h0,
 		H1:      h1,
 	}
-	d.lastShare = revexp.OwnerShareTrace{HandlerMs: revexp.Ms(elapsed), DeserializeMs: revexp.Ms(tm.Deserialize),
-		ShareMs: revexp.Ms(tm.Share), ZeroEncMs: revexp.Ms(tm.ZeroEnc), SerializeMs: revexp.Ms(tm.Serialize),
+	d.lastShare = measure.OwnerShareTrace{HandlerMs: measure.Ms(elapsed), DeserializeMs: measure.Ms(tm.Deserialize),
+		ShareMs: measure.Ms(tm.Share), ZeroEncMs: measure.Ms(tm.ZeroEnc), SerializeMs: measure.Ms(tm.Serialize),
 		ReqBytes: int64(proto.Size(req)), RespBytes: int64(proto.Size(resp))}
 	return resp, nil
 }

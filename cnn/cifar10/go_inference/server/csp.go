@@ -20,7 +20,7 @@ import (
 	"cnn/cifar10/go_inference/common"
 	pb "cnn/cifar10/go_inference/proto"
 	"secure-ensemble/pkg/encshare"
-	"secure-ensemble/pkg/revexp"
+	"secure-ensemble/pkg/measure"
 	ser "secure-ensemble/pkg/serialization"
 
 	"github.com/ldsec/lattigo/v2/ckks"
@@ -44,7 +44,7 @@ type CSPServer struct {
 	mu sync.RWMutex
 
 	mkParams  mkckks.Parameters
-	evaluator *revexp.CountingEvaluator // counts ct-ct / ct-pt multiplications, rotations, ...
+	evaluator *measure.CountingEvaluator // counts ct-ct / ct-pt multiplications, rotations, ...
 	encryptor *mkckks.Encryptor
 
 	timing          CSPTiming
@@ -59,14 +59,14 @@ type CSPServer struct {
 
 	storageDir string
 
-	// revision instrumentation (see pkg/revexp)
-	OwnerTimeout  time.Duration    // timeout of one owner share RPC (legacy: 5 s)
-	prof          *revexp.Profiler // per-layer profile of the current request (nil: off)
-	clientPKBytes []byte           // client pk (registered once in setup key mode), forwarded to owners
+	// measurement instrumentation (see pkg/measure)
+	OwnerTimeout  time.Duration     // timeout of one owner share RPC (legacy: 5 s)
+	prof          *measure.Profiler // per-layer profile of the current request (nil: off)
+	clientPKBytes []byte            // client pk (registered once in setup key mode), forwarded to owners
 	clientPK      *mkrlwe.PublicKey
 	clientRLK     *mkrlwe.RelinearizationKey
 	clientRTKs    []*mkrlwe.RotationKey
-	last          revexp.CSPTrace
+	last          measure.CSPTrace
 
 	// DiagHook (parameter pilots only; nil in every production path) receives the ciphertexts at
 	// "input<i>", "<owner>/<stage>", "eval" and "aggregated". The ciphertext is the live object:
@@ -78,7 +78,7 @@ type CSPServer struct {
 	// accumulators from their first term instead of a fresh Enc(0); with DiagUseBiasAlt the CSP uses the
 	// owner's DiagBiasAlt biases (conv1, conv2, fc1, fc2) instead of the enrolled ones.
 	DiagAccFirst bool
-	// Revision runner options (default false = published path). AccFirst: the conv2/fc1 accumulators start
+	// Measurement runner options (default false = published path). AccFirst: the conv2/fc1 accumulators start
 	// from their first term instead of Enc(0) (no unequal-scale additions; required with exact bias scales).
 	// HighPrecEncode: encode the plaintext masks with the 256-bit encoder.
 	AccFirst       bool
@@ -140,7 +140,7 @@ func accStart(params mkckks.Parameters, encryptor *mkckks.Encryptor, pkSet *mkrl
 	return encryptZero(params, encryptor, pkSet, "client")
 }
 
-func accAdd(evaluator *revexp.CountingEvaluator, acc, t *mkckks.Ciphertext) *mkckks.Ciphertext {
+func accAdd(evaluator *measure.CountingEvaluator, acc, t *mkckks.Ciphertext) *mkckks.Ciphertext {
 	if acc == nil {
 		return t
 	}
@@ -154,7 +154,7 @@ func hook(stage string, ct *mkckks.Ciphertext) {
 }
 
 // zeroCounter counts the CSP's encryptions of zero (encryptZero is a free function).
-var zeroCounter *revexp.CountingEvaluator
+var zeroCounter *measure.CountingEvaluator
 
 // SetLayerProfile selects "none", "basic" (per-layer time/ops/levels) or "detailed" (+ Go heap).
 func (s *CSPServer) SetLayerProfile(mode string) {
@@ -164,11 +164,11 @@ func (s *CSPServer) SetLayerProfile(mode string) {
 		s.prof = nil
 		return
 	}
-	s.prof = &revexp.Profiler{Ev: s.evaluator, Enabled: true, Detailed: mode == "detailed"}
+	s.prof = &measure.Profiler{Ev: s.evaluator, Enabled: true, Detailed: mode == "detailed"}
 }
 
 // LastTrace returns the CSP-side measurements of the most recent request.
-func (s *CSPServer) LastTrace() revexp.CSPTrace {
+func (s *CSPServer) LastTrace() measure.CSPTrace {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.last
@@ -198,7 +198,7 @@ func NewCSPServer(params mkckks.Parameters) *CSPServer {
 		panic(fmt.Sprintf("Failed to create storage directory: %v", err))
 	}
 
-	ev := revexp.NewCountingEvaluator(params)
+	ev := measure.NewCountingEvaluator(params)
 	zeroCounter = ev
 	return &CSPServer{
 		mkParams:         params,
@@ -597,7 +597,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	hStart := time.Now()
-	tr := revexp.CSPTrace{InferencePerOwnerMs: map[string]float64{}, ModelLoadPerOwnerMs: map[string]float64{}}
+	tr := measure.CSPTrace{InferencePerOwnerMs: map[string]float64{}, ModelLoadPerOwnerMs: map[string]float64{}}
 
 	transferLatency := time.Duration(time.Now().UnixNano() - req.RequestStartTime)
 	s.timing.ClientTransferStats.AddSample(transferLatency)
@@ -625,7 +625,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 			rtks = append(rtks, rtk)
 		}
 		s.clientPKBytes, s.clientPK, s.clientRLK, s.clientRTKs = req.PublicKey, pk, rlk, rtks
-		tr.KeyDeserializeMs = revexp.Ms(time.Since(tk))
+		tr.KeyDeserializeMs = measure.Ms(time.Since(tk))
 	}
 	if len(req.PublicKey) == 0 && len(req.RotationKeys) > 0 && len(req.EncryptedInput) == 0 {
 		// continuation of a large client key registration (further rotation keys of the same client)
@@ -673,7 +673,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 			s.DiagHook(fmt.Sprintf("input%d", i), ct)
 		}
 	}
-	tr.InputDeserializeMs = revexp.Ms(time.Since(t))
+	tr.InputDeserializeMs = measure.Ms(time.Since(t))
 
 	c0 := s.evaluator.C
 	if s.prof != nil {
@@ -702,7 +702,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		// the Enc(0) accumulators of the metadata path use a shared encryptor and the package-level zeroCounter
 		return nil, fmt.Errorf("--workers > 1 needs the exact-scale path (--encode big256 --scale exact)")
 	}
-	par := &revexp.ParallelTrace{Workers: workers}
+	par := &measure.ParallelTrace{Workers: workers}
 	t0par := time.Now()
 	var ensembleResult *mkckks.Ciphertext
 	var ensembleMs float64
@@ -714,7 +714,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 			if err != nil {
 				return nil, err
 			}
-			loadMs := revexp.Ms(time.Since(tl))
+			loadMs := measure.Ms(time.Since(tl))
 			tr.ModelLoadPerOwnerMs[ownerID] = loadMs
 			common.Probe("csp/" + ownerID + "/loaded")
 
@@ -724,17 +724,17 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 			}
 			s.diagOwner = ownerID
 			result := s.performInferenceWithKeys(encInput, model, ownerKeys)
-			evalMs := revexp.Ms(time.Since(ti))
+			evalMs := measure.Ms(time.Since(ti))
 			tr.InferencePerOwnerMs[ownerID] = evalMs
-			par.PerOwner = append(par.PerOwner, revexp.OwnerSchedule{Owner: ownerID, LoadStartMs: revexp.Ms(tl.Sub(t0par)),
-				LoadMs: loadMs, EvalStartMs: revexp.Ms(ti.Sub(t0par)), EvalMs: evalMs})
+			par.PerOwner = append(par.PerOwner, measure.OwnerSchedule{Owner: ownerID, LoadStartMs: measure.Ms(tl.Sub(t0par)),
+				LoadMs: loadMs, EvalStartMs: measure.Ms(ti.Sub(t0par)), EvalMs: evalMs})
 			te := time.Now()
 			if ensembleResult == nil {
 				ensembleResult = result
 			} else {
 				ensembleResult = s.evaluator.AddNew(ensembleResult, result)
 			}
-			ensembleMs += revexp.Ms(time.Since(te))
+			ensembleMs += measure.Ms(time.Since(te))
 
 			result = nil
 			model = nil
@@ -750,7 +750,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		}
 	}
 	par.OwnerSumMs = ensembleMs
-	par.CSPWallMs = revexp.Ms(time.Since(t0par))
+	par.CSPWallMs = measure.Ms(time.Since(t0par))
 	firstEval := -1.0
 	for _, o := range par.PerOwner {
 		par.OwnerLoadSumMs += o.LoadMs
@@ -772,9 +772,9 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 
 	s.timing.InferenceStats.AddSample(time.Since(inferenceStart))
 	s.timing.TotalComputeStats.AddSample(time.Since(computeStart))
-	tr.InferenceTotalMs = revexp.Ms(time.Since(inferenceStart)) // includes model/key loading from disk
+	tr.InferenceTotalMs = measure.Ms(time.Since(inferenceStart)) // includes model/key loading from disk
 	tr.EnsembleMs = ensembleMs
-	tr.EvalLevel, tr.EvalLogScale, tr.EvalParties = ensembleResult.Level(), revexp.LogScale(ensembleResult), len(ensembleResult.Value)-1
+	tr.EvalLevel, tr.EvalLogScale, tr.EvalParties = ensembleResult.Level(), measure.LogScale(ensembleResult), len(ensembleResult.Value)-1
 	if s.DiagHook != nil {
 		s.DiagHook("eval", ensembleResult)
 	}
@@ -789,7 +789,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize result: %v", err)
 	}
-	tr.SerializeEvalMs = revexp.Ms(time.Since(t))
+	tr.SerializeEvalMs = measure.Ms(time.Since(t))
 	tr.EvalCtBytes = int64(len(ctBytes))
 
 	// Encrypted-share decryption: each owner returns (h0, h1) under the client
@@ -803,7 +803,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		id  string
 		res *pb.EncryptedPartialDecryptionShareResponse
 		err error
-		rpc revexp.OwnerRPC
+		rpc measure.OwnerRPC
 	}
 	wg := sync.WaitGroup{}
 	ch := make(chan out, len(ownerIDs))
@@ -821,10 +821,10 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 				RequestStartTime: time.Now().UnixNano(),
 				ClientPublicKey:  clientPKBytes,
 			}
-			r := revexp.OwnerRPC{Owner: oid, ReqBytes: int64(proto.Size(preq))}
+			r := measure.OwnerRPC{Owner: oid, ReqBytes: int64(proto.Size(preq))}
 			ts := time.Now()
 			resp, err := s.dataOwnerClients[oid].PerformEncryptedPartialDecryptionShare(cctx, preq)
-			r.RPCWallMs = revexp.Ms(time.Since(ts))
+			r.RPCWallMs = measure.Ms(time.Since(ts))
 			if err == nil {
 				r.RespBytes = int64(proto.Size(resp))
 			}
@@ -833,7 +833,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	}
 	wg.Wait()
 	close(ch)
-	tr.OwnerStageWallMs = revexp.Ms(time.Since(stageStart))
+	tr.OwnerStageWallMs = measure.Ms(time.Since(stageStart))
 
 	responses := make(map[string]encshare.Response, len(ownerIDs))
 	for v := range ch {
@@ -851,7 +851,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	if err != nil {
 		return nil, fmt.Errorf("share aggregation: %v", err)
 	}
-	tr.AggregateMs = revexp.Ms(time.Since(t))
+	tr.AggregateMs = measure.Ms(time.Since(t))
 	tr.AggLevel = ctForAgg.Level()
 	if s.DiagHook != nil {
 		s.DiagHook("aggregated", ctForAgg)
@@ -862,12 +862,12 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize results: %v", err)
 	}
-	tr.SerializeResultMs = revexp.Ms(time.Since(t))
+	tr.SerializeResultMs = measure.Ms(time.Since(t))
 	tr.Ops = s.evaluator.C.Sub(c0)
 	if s.prof != nil {
-		tr.Layers = append([]revexp.LayerProfile(nil), s.prof.Layers...)
+		tr.Layers = append([]measure.LayerProfile(nil), s.prof.Layers...)
 	}
-	tr.HandlerMs = revexp.Ms(time.Since(hStart))
+	tr.HandlerMs = measure.Ms(time.Since(hStart))
 	s.last = tr
 
 	return &pb.InferenceResponse{
@@ -954,7 +954,7 @@ func (s *CSPServer) DisconnectAllDataOwners() error {
 func conv1Operation(input [6]*mkckks.Ciphertext,
 	weightEncodings [6]*mkckks.Ciphertext,
 	biasEncoding *mkckks.Ciphertext,
-	evaluator *revexp.CountingEvaluator,
+	evaluator *measure.CountingEvaluator,
 	rlkSet *mkrlwe.RelinearizationKeySet,
 	rtkSet *mkrlwe.RotationKeySet) (*mkckks.Ciphertext, error) {
 
@@ -990,7 +990,7 @@ func conv1Operation(input [6]*mkckks.Ciphertext,
 func conv2Operation(input *mkckks.Ciphertext,
 	weightEncodings [64]*mkckks.Ciphertext,
 	biasEncoding *mkckks.Ciphertext,
-	evaluator *revexp.CountingEvaluator,
+	evaluator *measure.CountingEvaluator,
 	encryptor *mkckks.Encryptor,
 	pkSet *mkrlwe.PublicKeySet,
 	rlkSet *mkrlwe.RelinearizationKeySet,
@@ -1051,7 +1051,7 @@ func conv2Operation(input *mkckks.Ciphertext,
 func fc1Operation(input *mkckks.Ciphertext,
 	weightEncodings [16]*mkckks.Ciphertext,
 	biasEncoding *mkckks.Ciphertext,
-	evaluator *revexp.CountingEvaluator,
+	evaluator *measure.CountingEvaluator,
 	encryptor *mkckks.Encryptor,
 	pkSet *mkrlwe.PublicKeySet,
 	rlkSet *mkrlwe.RelinearizationKeySet,
@@ -1114,7 +1114,7 @@ func fc1Operation(input *mkckks.Ciphertext,
 func fc2Operation(input *mkckks.Ciphertext,
 	weightEncoding *mkckks.Ciphertext,
 	biasEncoding *mkckks.Ciphertext,
-	evaluator *revexp.CountingEvaluator,
+	evaluator *measure.CountingEvaluator,
 	encryptor *mkckks.Encryptor,
 	rlkSet *mkrlwe.RelinearizationKeySet,
 	rtkSet *mkrlwe.RotationKeySet,
@@ -1355,7 +1355,7 @@ func (s *CSPServer) performInferenceWithKeys(input [6]*mkckks.Ciphertext, model 
 // given evaluator, encryptor and profiler. The request-level settings (stageHook, accFirst, hpMasks) are set by the
 // caller and only read here.
 func (s *CSPServer) performInferenceW(input [6]*mkckks.Ciphertext, model *common.EncryptedModel, keys *ownerKeySet,
-	ev *revexp.CountingEvaluator, enc *mkckks.Encryptor, prof *revexp.Profiler, owner string) *mkckks.Ciphertext {
+	ev *measure.CountingEvaluator, enc *mkckks.Encryptor, prof *measure.Profiler, owner string) *mkckks.Ciphertext {
 	conv1B, conv2B, fc1B, fc2B := model.Conv1Bias, model.Conv2Bias, model.FC1Bias, model.FC2Bias
 	if alt, ok := s.DiagBiasAlt[owner]; s.DiagUseBiasAlt && ok {
 		conv1B, conv2B, fc1B, fc2B = alt[0], alt[1], alt[2], alt[3]
@@ -1674,12 +1674,12 @@ func forEachBounded(n, workers int, fn func(i int)) {
 // encryptor/encoder, profiler and copy of the input ciphertexts. The encrypted outputs are added afterwards in the
 // sorted owner order (deterministic, identical to the sequential order).
 func (s *CSPServer) evaluateOwnersParallel(encInput [6]*mkckks.Ciphertext, ownerIDs []string, clientKeys *ownerKeySet,
-	workers int, tr *revexp.CSPTrace, par *revexp.ParallelTrace, t0 time.Time) (*mkckks.Ciphertext, float64, error) {
+	workers int, tr *measure.CSPTrace, par *measure.ParallelTrace, t0 time.Time) (*mkckks.Ciphertext, float64, error) {
 	type ownerRes struct {
 		ct     *mkckks.Ciphertext
-		ops    revexp.OpCounts
-		layers []revexp.LayerProfile
-		sched  revexp.OwnerSchedule
+		ops    measure.OpCounts
+		layers []measure.LayerProfile
+		sched  measure.OwnerSchedule
 		err    error
 	}
 	// request-level settings, read-only while the workers run (performInferenceW does not set them)
@@ -1701,27 +1701,27 @@ func (s *CSPServer) evaluateOwnersParallel(encInput [6]*mkckks.Ciphertext, owner
 			r.err = err
 			return
 		}
-		loadMs := revexp.Ms(time.Since(tl))
+		loadMs := measure.Ms(time.Since(tl))
 		common.Probe("csp/" + ownerID + "/loaded")
 		var in [6]*mkckks.Ciphertext // worker-private copy of the client input
 		for i := range encInput {
 			in[i] = encInput[i].CopyNew()
 		}
-		ev := revexp.NewCountingEvaluator(s.mkParams)
+		ev := measure.NewCountingEvaluator(s.mkParams)
 		enc := mkckks.NewEncryptor(s.mkParams)
-		var prof *revexp.Profiler
+		var prof *measure.Profiler
 		if s.prof != nil {
-			prof = &revexp.Profiler{Ev: ev, Enabled: s.prof.Enabled, Detailed: s.prof.Detailed, Owner: ownerID}
+			prof = &measure.Profiler{Ev: ev, Enabled: s.prof.Enabled, Detailed: s.prof.Detailed, Owner: ownerID}
 		}
 		ti := time.Now()
 		r.ct = s.performInferenceW(in, model, ownerKeys, ev, enc, prof, ownerID)
-		evalMs := revexp.Ms(time.Since(ti))
+		evalMs := measure.Ms(time.Since(ti))
 		r.ops = ev.C
 		if prof != nil {
 			r.layers = prof.Layers
 		}
-		r.sched = revexp.OwnerSchedule{Owner: ownerID, LoadStartMs: revexp.Ms(tl.Sub(t0)), LoadMs: loadMs,
-			EvalStartMs: revexp.Ms(ti.Sub(t0)), EvalMs: evalMs}
+		r.sched = measure.OwnerSchedule{Owner: ownerID, LoadStartMs: measure.Ms(tl.Sub(t0)), LoadMs: loadMs,
+			EvalStartMs: measure.Ms(ti.Sub(t0)), EvalMs: evalMs}
 		model, ownerKeys, in = nil, nil, [6]*mkckks.Ciphertext{}
 		common.Probe("csp/" + ownerID + "/evaluated")
 		s.releaseMemory()
@@ -1739,7 +1739,7 @@ func (s *CSPServer) evaluateOwnersParallel(encInput [6]*mkckks.Ciphertext, owner
 		}
 		results[oi].ct = nil
 	}
-	sumMs := revexp.Ms(time.Since(te))
+	sumMs := measure.Ms(time.Since(te))
 	for oi := range results { // owner order: deterministic records
 		s.evaluator.C = addOps(s.evaluator.C, results[oi].ops)
 		if s.prof != nil {
@@ -1752,8 +1752,8 @@ func (s *CSPServer) evaluateOwnersParallel(encInput [6]*mkckks.Ciphertext, owner
 	return sum, sumMs, nil
 }
 
-func addOps(a, b revexp.OpCounts) revexp.OpCounts {
-	return revexp.OpCounts{CtCtMul: a.CtCtMul + b.CtCtMul, CtSquare: a.CtSquare + b.CtSquare, CtPtMul: a.CtPtMul + b.CtPtMul,
+func addOps(a, b measure.OpCounts) measure.OpCounts {
+	return measure.OpCounts{CtCtMul: a.CtCtMul + b.CtCtMul, CtSquare: a.CtSquare + b.CtSquare, CtPtMul: a.CtPtMul + b.CtPtMul,
 		ConstMul: a.ConstMul + b.ConstMul, Rot: a.Rot + b.Rot, RotHoisted: a.RotHoisted + b.RotHoisted, Hoist: a.Hoist + b.Hoist,
 		Add: a.Add + b.Add, Rescale: a.Rescale + b.Rescale, EncZero: a.EncZero + b.EncZero}
 }
@@ -1762,7 +1762,7 @@ func addOps(a, b revexp.OpCounts) revexp.OpCounts {
 // keys and model ciphertexts and compares the encrypted owner sum with par (exact-scale path: no randomness in the
 // CSP circuit, so the two must be identical). Not counted in the trace's operation counts or times.
 func (s *CSPServer) verifySequential(encInput [6]*mkckks.Ciphertext, ownerIDs []string, clientKeys *ownerKeySet, par *mkckks.Ciphertext) string {
-	ev := revexp.NewCountingEvaluator(s.mkParams)
+	ev := measure.NewCountingEvaluator(s.mkParams)
 	var sum *mkckks.Ciphertext
 	for _, ownerID := range ownerIDs {
 		ownerKeys, model, err := s.loadOwner(ownerID, clientKeys, true)
@@ -1819,7 +1819,7 @@ func CompareCiphertexts(a, b *mkckks.Ciphertext) string {
 //
 // so only rotation offsets of RunnerRotations are used (7 hoisted baby steps, 14 giant steps, one 16384). The layout
 // is preserved (no mask). 128 ciphertext-ciphertext products.
-func res1x1(x *mkckks.Ciphertext, w []*mkckks.Ciphertext, bias *mkckks.Ciphertext, evaluator *revexp.CountingEvaluator,
+func res1x1(x *mkckks.Ciphertext, w []*mkckks.Ciphertext, bias *mkckks.Ciphertext, evaluator *measure.CountingEvaluator,
 	encryptor *mkckks.Encryptor, pkSet *mkrlwe.PublicKeySet, rlkSet *mkrlwe.RelinearizationKeySet,
 	rtkSet *mkrlwe.RotationKeySet, params mkckks.Parameters, tag string) *mkckks.Ciphertext {
 	baby := make([]*mkckks.Ciphertext, 8)
@@ -1857,7 +1857,7 @@ func res1x1(x *mkckks.Ciphertext, w []*mkckks.Ciphertext, bias *mkckks.Ciphertex
 // resOperation: h + conv_b(x^2(conv_a(h))). The skip branch (square2 output) is multiplied by the plaintext constant
 // 1 encoded at ExactScales.SkipT (rescaled by two primes), so that both branches have exactly the scale of conv_b's
 // output before they are added.
-func resOperation(h *mkckks.Ciphertext, model *common.EncryptedModel, evaluator *revexp.CountingEvaluator,
+func resOperation(h *mkckks.Ciphertext, model *common.EncryptedModel, evaluator *measure.CountingEvaluator,
 	encryptor *mkckks.Encryptor, pkSet *mkrlwe.PublicKeySet, rlkSet *mkrlwe.RelinearizationKeySet,
 	rtkSet *mkrlwe.RotationKeySet, params mkckks.Parameters) *mkckks.Ciphertext {
 	a := res1x1(h, model.ResAW, model.ResAB, evaluator, encryptor, pkSet, rlkSet, rtkSet, params, "res_a")

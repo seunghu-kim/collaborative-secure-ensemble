@@ -476,7 +476,7 @@ func getPredictedClass(scores []float64) int {
 }
 
 // ---------------------------------------------------------------------------
-// Exported for cmd/revrun (revision experiments).
+// Exported for cmd/infer (measurement runs).
 
 // RunnerRotations is the rotation set of setupParameters / the client and owners.
 func RunnerRotations() []int {

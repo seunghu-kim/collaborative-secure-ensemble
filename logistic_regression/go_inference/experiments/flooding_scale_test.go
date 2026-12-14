@@ -1,6 +1,6 @@
 package experiments
 
-// R1-3 follow-up v2, Section 6: limited scale/flooding feasibility on the REAL
+// Limited scale/flooding feasibility on the REAL
 // LR pipeline (gRPC CSP, owners, client). TEST-ONLY candidate parameter sets;
 // production parameters (setupCryptoParams) are not modified.
 //

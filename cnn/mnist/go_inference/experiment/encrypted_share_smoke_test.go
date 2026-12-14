@@ -1,6 +1,6 @@
 package mnist_ensemble
 
-// R1-3 v4, Section 5.B/6/7: encrypted-share response on the REAL MNIST pipeline
+// Encrypted-share response on the REAL MNIST pipeline
 // (n = 2 owners, balanced). Run with:
 //   ENC_SHARE=1 go test -run TestMNISTEncryptedShareSmoke -v -timeout 0
 //

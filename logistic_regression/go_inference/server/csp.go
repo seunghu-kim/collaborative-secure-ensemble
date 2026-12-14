@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"logistic_regression/go_inference/exactlr"
 	"math/bits"
 	"sort"
 	"sync"
@@ -12,7 +13,7 @@ import (
 	"secure-ensemble/pkg/activation"
 	"secure-ensemble/pkg/encshare"
 	"secure-ensemble/pkg/logistic"
-	"secure-ensemble/pkg/revexp"
+	"secure-ensemble/pkg/measure"
 	"secure-ensemble/pkg/serialization"
 
 	"github.com/seunghu-kim/snu-mghe/mkckks"
@@ -82,14 +83,16 @@ type CSPServer struct {
 	dataOwnerClients map[string]pb.DataOwnerServiceClient
 	dataOwnerConns   map[string]*grpc.ClientConn
 
-	// revision instrumentation (see pkg/revexp)
+	// measurement instrumentation (see pkg/measure)
 	OwnerTimeout  time.Duration // timeout of one owner share RPC (legacy: 5 s)
+	Exact         bool          // LR-N15-D90 exact circuit (exactlr) instead of the runner-profile circuit
+	Voting        string        // "" or "both": soft and logit in one request (legacy); "soft" | "logit": that one only
 	clientPKBytes []byte        // client pk registered once (setup key mode), forwarded to owners
-	last          revexp.CSPTrace
+	last          measure.CSPTrace
 }
 
 // LastTrace returns the CSP-side measurements of the most recent request.
-func (s *CSPServer) LastTrace() revexp.CSPTrace {
+func (s *CSPServer) LastTrace() measure.CSPTrace {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.last
@@ -436,7 +439,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	hStart := time.Now()
-	tr := revexp.CSPTrace{Extra: map[string]float64{}}
+	tr := measure.CSPTrace{Extra: map[string]float64{}}
 
 	// Client keys: with every request (legacy) or once in a registration request
 	// without data (setup key mode).
@@ -454,7 +457,7 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 			}
 		}
 		s.clientPKBytes = req.PublicKey
-		tr.KeyDeserializeMs = revexp.Ms(time.Since(tk))
+		tr.KeyDeserializeMs = measure.Ms(time.Since(tk))
 	}
 	if len(req.EncryptedData) == 0 {
 		return &pb.InferenceResponse{}, nil
@@ -469,32 +472,73 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	if err != nil {
 		return nil, fmt.Errorf("failed to deserialize test data: %v", err)
 	}
-	tr.InputDeserializeMs = revexp.Ms(time.Since(t))
+	tr.InputDeserializeMs = measure.Ms(time.Since(t))
 	deserializeEnd := time.Now().UnixNano()
 	s.timing.ClientDataTransfer = time.Duration(deserializeEnd - req.SerializationStartTime)
 
+	// Votings of this request: both (legacy) or the one selected by s.Voting. One owner share per voting.
+	kinds := []string{"soft", "logit"}
+	if s.Voting == "soft" || s.Voting == "logit" {
+		kinds = []string{s.Voting}
+	}
+	results := map[string]*mkckks.Ciphertext{}
 	svStart := time.Now()
-	softVotingResult, err := s.performSoftVoting(encTestData)
-	if err != nil {
-		return nil, fmt.Errorf("soft voting failed: %v", err)
+	if s.Exact {
+		// LR-N15-D90 exact circuit (exactlr); owners in sorted order
+		ev := exactlr.NewEvaluator(s.mkParams, s.evaluator, s.rlkSet, s.rtkSet, s.config)
+		ids := make([]string, 0, len(s.encryptedModels))
+		for id := range s.encryptedModels {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		tl := time.Now()
+		zs := make([]*mkckks.Ciphertext, len(ids))
+		for i, id := range ids {
+			zs[i] = ev.Linear(s.encryptedModels[id].EncWeights, s.encryptedModels[id].EncIntercept, encTestData)
+		}
+		tr.Extra["linear_scores_ms"] = measure.Ms(time.Since(tl))
+		sc := datasetScaling[s.dataSet]
+		for _, k := range kinds {
+			t := time.Now()
+			var r *mkckks.Ciphertext
+			if k == "soft" {
+				r, err = ev.Soft(zs, sc.SoftVoting)
+			} else {
+				r, err = ev.Logit(zs, sc.LogitSoftVoting)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("%s voting (exact): %v", k, err)
+			}
+			tr.Extra[k+"_voting_compute_ms"] = measure.Ms(time.Since(t))
+			results[k] = r
+		}
+	} else {
+		for _, k := range kinds {
+			t := time.Now()
+			var r *mkckks.Ciphertext
+			if k == "soft" {
+				r, err = s.performSoftVoting(encTestData)
+				s.timing.SoftVotingCompute = time.Since(t)
+			} else {
+				r, err = s.performLogitSoftVoting(encTestData)
+				s.timing.LogitSoftVotingCompute = time.Since(t)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("%s voting failed: %v", k, err)
+			}
+			tr.Extra[k+"_voting_compute_ms"] = measure.Ms(time.Since(t))
+			results[k] = r
+		}
 	}
-	s.timing.SoftVotingCompute = time.Since(svStart)
-	tr.Extra["soft_voting_compute_ms"] = revexp.Ms(time.Since(svStart))
-
-	lsvStart := time.Now()
-	logitSoftVotingResult, err := s.performLogitSoftVoting(encTestData)
-	if err != nil {
-		return nil, fmt.Errorf("logit soft voting failed: %v", err)
+	tr.InferenceTotalMs = measure.Ms(time.Since(svStart))
+	last := results[kinds[len(kinds)-1]]
+	tr.EvalLevel, tr.EvalLogScale, tr.EvalParties = last.Level(), measure.LogScale(last), len(last.Value)-1
+	for _, k := range kinds {
+		tr.Extra[k+"_voting_out_level"] = float64(results[k].Level())
 	}
-	s.timing.LogitSoftVotingCompute = time.Since(lsvStart)
-	tr.Extra["logit_soft_voting_compute_ms"] = revexp.Ms(time.Since(lsvStart))
-	tr.InferenceTotalMs = revexp.Ms(time.Since(svStart))
-	tr.EvalLevel, tr.EvalLogScale, tr.EvalParties = logitSoftVotingResult.Level(), revexp.LogScale(logitSoftVotingResult), len(logitSoftVotingResult.Value)-1
-	tr.Extra["soft_voting_out_level"] = float64(softVotingResult.Level())
 
+	// encrypted predictions ready: start of the decryption stage (reported to the client)
 	decryptionStart := time.Now().UnixNano()
-	softVotingDecrypted := softVotingResult.CopyNew()
-	logitSoftVotingDecrypted := logitSoftVotingResult.CopyNew()
 
 	ownerIDs := make([]string, 0, len(s.encryptedModels))
 	for ownerID := range s.encryptedModels {
@@ -503,16 +547,16 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	sort.Strings(ownerIDs)
 
 	t = time.Now()
-	softBytes, err := serialization.SerializeCiphertext(softVotingDecrypted)
-	if err != nil {
-		return nil, fmt.Errorf("failed to serialize soft voting ciphertext: %v", err)
+	ctBytes := map[string][]byte{}
+	for _, k := range kinds {
+		b, err := serialization.SerializeCiphertext(results[k])
+		if err != nil {
+			return nil, fmt.Errorf("failed to serialize %s voting ciphertext: %v", k, err)
+		}
+		ctBytes[k] = b
+		tr.EvalCtBytes += int64(len(b))
 	}
-	logitBytes, err := serialization.SerializeCiphertext(logitSoftVotingDecrypted)
-	if err != nil {
-		return nil, fmt.Errorf("failed to serialize logit soft voting ciphertext: %v", err)
-	}
-	tr.SerializeEvalMs = revexp.Ms(time.Since(t))
-	tr.EvalCtBytes = int64(len(softBytes) + len(logitBytes))
+	tr.SerializeEvalMs = measure.Ms(time.Since(t))
 
 	// Encrypted-share decryption: each owner returns (h0, h1) under the client
 	// key, which the CSP forwards (no extra round).
@@ -526,24 +570,24 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 		kind string
 		resp encshare.Response
 		err  error
-		rpc  revexp.OwnerRPC
+		rpc  measure.OwnerRPC
 	}
-	ch := make(chan item, len(ownerIDs)*2)
+	ch := make(chan item, len(ownerIDs)*len(kinds))
 	wg := sync.WaitGroup{}
 
-	request := func(oid, kind string, ctBytes []byte) {
+	request := func(oid, kind string, ctb []byte) {
 		defer wg.Done()
 		cctx, cancel := context.WithTimeout(ctx, s.OwnerTimeout)
 		defer cancel()
 		preq := &pb.PartialDecryptionRequest{
 			PartyId:         oid,
-			EncryptedResult: ctBytes,
+			EncryptedResult: ctb,
 			ClientPublicKey: clientPK,
 		}
-		r := revexp.OwnerRPC{Owner: oid + "/" + kind, ReqBytes: int64(proto.Size(preq))}
+		r := measure.OwnerRPC{Owner: oid + "/" + kind, ReqBytes: int64(proto.Size(preq))}
 		ts := time.Now()
 		resp, err := s.dataOwnerClients[oid].PerformEncryptedPartialDecryptionShare(cctx, preq)
-		r.RPCWallMs = revexp.Ms(time.Since(ts))
+		r.RPCWallMs = measure.Ms(time.Since(ts))
 		if err != nil {
 			ch <- item{id: oid, kind: kind, err: err}
 			return
@@ -553,54 +597,59 @@ func (s *CSPServer) RequestInference(ctx context.Context, req *pb.InferenceReque
 	}
 	stageStart := time.Now()
 	for _, ownerID := range ownerIDs {
-		wg.Add(2)
-		go request(ownerID, "soft", softBytes)
-		go request(ownerID, "logit", logitBytes)
+		for _, k := range kinds {
+			wg.Add(1)
+			go request(ownerID, k, ctBytes[k])
+		}
 	}
 
 	wg.Wait()
 	close(ch)
-	tr.OwnerStageWallMs = revexp.Ms(time.Since(stageStart))
+	tr.OwnerStageWallMs = measure.Ms(time.Since(stageStart))
 
-	softResp := make(map[string]encshare.Response, len(ownerIDs))
-	logitResp := make(map[string]encshare.Response, len(ownerIDs))
+	resp := map[string]map[string]encshare.Response{}
+	for _, k := range kinds {
+		resp[k] = make(map[string]encshare.Response, len(ownerIDs))
+	}
 	for it := range ch {
 		if it.err != nil {
 			return nil, fmt.Errorf("encrypted share request failed from %s (%s): %v", it.id, it.kind, it.err)
 		}
-		if it.kind == "soft" {
-			softResp[it.id] = it.resp
-		} else {
-			logitResp[it.id] = it.resp
-		}
+		resp[it.kind][it.id] = it.resp
 		tr.Owners = append(tr.Owners, it.rpc)
 	}
 	sort.Slice(tr.Owners, func(i, j int) bool { return tr.Owners[i].Owner < tr.Owners[j].Owner })
 
 	// (c0 + sum h_i0, cC + sum h_i1); the client component cC is preserved
 	t = time.Now()
-	softVotingDecrypted, err = encshare.Aggregate(s.mkParams, softVotingDecrypted, softResp, clientID)
-	if err != nil {
-		return nil, fmt.Errorf("soft voting aggregation: %v", err)
+	agg := map[string]*mkckks.Ciphertext{}
+	for _, k := range kinds {
+		a, err := encshare.Aggregate(s.mkParams, results[k], resp[k], clientID)
+		if err != nil {
+			return nil, fmt.Errorf("%s voting aggregation: %v", k, err)
+		}
+		agg[k] = a
+		tr.AggLevel = a.Level()
 	}
-	logitSoftVotingDecrypted, err = encshare.Aggregate(s.mkParams, logitSoftVotingDecrypted, logitResp, clientID)
-	if err != nil {
-		return nil, fmt.Errorf("logit soft voting aggregation: %v", err)
-	}
-	tr.AggregateMs = revexp.Ms(time.Since(t))
-	tr.AggLevel = logitSoftVotingDecrypted.Level()
+	tr.AggregateMs = measure.Ms(time.Since(t))
 
 	t = time.Now()
-	resultBytes, err := serialization.SerializeVotingResults(softVotingDecrypted, logitSoftVotingDecrypted, nil)
+	resultBytes, err := serialization.SerializeVotingResults(agg["soft"], agg["logit"], nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize results: %v", err)
 	}
-	tr.SerializeResultMs = revexp.Ms(time.Since(t))
-	tr.HandlerMs = revexp.Ms(time.Since(hStart))
+	tr.SerializeResultMs = measure.Ms(time.Since(t))
+	tr.HandlerMs = measure.Ms(time.Since(hStart))
 	s.last = tr
 
 	return &pb.InferenceResponse{
 		EncryptedResult:     resultBytes,
 		DecryptionStartTime: decryptionStart,
 	}, nil
+}
+
+// Scaling returns the soft voting and logit soft voting input scalings of a dataset (s_soft, s_logit).
+func Scaling(dataSet string) (soft, logit float64, ok bool) {
+	c, ok := datasetScaling[dataSet]
+	return c.SoftVoting, c.LogitSoftVoting, ok
 }

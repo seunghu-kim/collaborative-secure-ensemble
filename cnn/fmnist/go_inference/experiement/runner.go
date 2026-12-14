@@ -337,7 +337,7 @@ func writeTimingInfo(file *os.File, timing common.TimingInfo) {
 }
 
 // ---------------------------------------------------------------------------
-// Exported for cmd/revrun (revision experiments).
+// Exported for cmd/infer (measurement runs).
 
 // RunnerRotations is the rotation set of setupParameters / the client and owners.
 func RunnerRotations() []int {
@@ -352,7 +352,7 @@ func SetupParameters() mkckks.Parameters { return setupParameters() }
 // ProfileParameters returns the CKKS parameters of a named profile:
 //
 //	runner : setupParameters() (the parameters of the published experiments: N = 2^14, Delta = 2^34)
-//	N15-D76: candidate for the flooding pilot (revision). N = 2^15 (the HE-standard 128-bit bound of N = 2^14,
+//	N15-D76: candidate for the flooding pilot. N = 2^15 (the HE-standard 128-bit bound of N = 2^14,
 //	         438 bits, cannot hold the chain), LogSlots 13 as runner (same packing and rotations);
 //	         Delta = 2^76 from PAIRS of 38-bit primes (mkckks Rescale divides by consecutive primes while
 //	         scale/q >= Delta/2); Q = one 61-bit base + 16 38-bit primes (7 rescales of NN2 + one spare pair at the

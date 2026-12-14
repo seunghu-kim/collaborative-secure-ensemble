@@ -545,7 +545,7 @@ func runExperiment(t *testing.T, config ExperimentConfig) {
 }
 
 // ---------------------------------------------------------------------------
-// Exported for cmd/revrun_lr (revision experiments).
+// Exported for cmd/infer_lr (measurement runs).
 
 // DatasetBatchConfig returns the packing configuration of a dataset (wdbc, heart_disease, pima).
 func DatasetBatchConfig(name string) (logistic.BatchConfig, bool) {

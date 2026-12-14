@@ -1,6 +1,6 @@
 package mnist_ensemble
 
-// R1-3 follow-up v2, Section 6: limited scale/flooding feasibility on the REAL
+// Limited scale/flooding feasibility on the REAL
 // MNIST pipeline. TEST-ONLY candidate parameters; setupParameters() untouched.
 //
 // Run with: FLOOD_SCALE=1 go test -run TestMNISTFloodingScale -v -timeout 0

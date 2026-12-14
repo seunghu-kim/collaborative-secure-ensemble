@@ -1,6 +1,6 @@
 package experiments
 
-// R1-3 (final): exact discrete Gaussian flooding (CKS20) on the REAL LR path,
+// Exact discrete Gaussian flooding (CKS20) on the REAL LR path,
 // test-only profile LR-D60 (Delta = 2^60), heart_disease, n = 2 and n = 5.
 //
 //	EXACT_DG=1 go test -run TestLRExactGaussianFlooding -v -timeout 0

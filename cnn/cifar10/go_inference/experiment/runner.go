@@ -316,7 +316,7 @@ func loadModelParams(modelPath string) (*common.ModelParams, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Exported for cmd/revrun (revision experiments).
+// Exported for cmd/infer (measurement runs).
 
 // RunnerRotations is the rotation set of setupParameters / the client and owners.
 func RunnerRotations() []int {
@@ -330,13 +330,13 @@ func SetupParameters() mkckks.Parameters { return setupParameters() }
 // ProfileParameters returns the CKKS parameters of a named profile:
 //
 //	runner : setupParameters() (the parameters of the published experiments)
-//	N16-D80: candidate for the flooding pilot (revision). Same N = 2^16, LogSlots 15 and rotations as runner;
+//	N16-D80: candidate for the flooding pilot. Same N = 2^16, LogSlots 15 and rotations as runner;
 //	         Delta = 2^80 from PAIRS of 40-bit primes (mkckks Rescale divides by consecutive primes while
 //	         scale/q >= Delta/2, so every multiplication consumes two primes). Q = one 61-bit base prime + 22
 //	         40-bit primes (10 rescales of NN3 + one spare pair at the output, as runner keeps q1), P = 12 61-bit
 //	         primes (alpha = 6, beta = 4 in mkrlwe with gamma = 2). log2(QP) ~ 1673 (HE-standard ternary bound for
 //	         N = 2^16 at 128-bit classical: 1770; lattice-estimator for the P(0) = 1/2 ternary secret:
-//	         revision/scripts/security_estimate.sage.py).
+//	         scripts/he/security_estimate.sage.py).
 //	N16-R24A: NN3Res profile (see below; same estimator script).
 func ProfileParameters(name string) (mkckks.Parameters, error) {
 	switch name {
