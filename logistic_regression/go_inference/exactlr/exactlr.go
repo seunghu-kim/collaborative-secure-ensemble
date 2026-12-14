@@ -116,6 +116,7 @@ func EncodeBig(p mkckks.Parameters, vals []complex128, logScale, level int) *ckk
 		bv[i] = ring.NewComplex(ring.NewFloat(real(v), Prec), ring.NewFloat(imag(v), Prec))
 	}
 	enc.Encode(pt, bv, p.LogSlots())
+	pt.Value.IsNTT = false
 	return pt
 }
 
